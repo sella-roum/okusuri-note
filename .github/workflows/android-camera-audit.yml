@@ -61,7 +61,7 @@ jobs:
                   set -euo pipefail
                   mkdir -p artifacts/android-camera-audit
                   adb start-server
-                  "${ANDROID_HOME}/emulator/emulator" -avd qa-camera -accel on -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back "imagefile:${GITHUB_WORKSPACE}/tests/fixtures/qr/utf8.png" > artifacts/android-camera-audit/emulator.log 2>&1 &
+                  "${ANDROID_HOME}/emulator/emulator" -avd qa-camera -accel on -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back "imagefile:${GITHUB_WORKSPACE}/tests/fixtures/qr/android-camera-framed.png" > artifacts/android-camera-audit/emulator.log 2>&1 &
                   emu=$!
                   trap 'kill "$emu" 2>/dev/null || true' EXIT
                   for i in {1..80}; do
