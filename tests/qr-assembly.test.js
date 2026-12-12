@@ -4,12 +4,10 @@ const test = require('node:test'),
     fs = require('node:fs'),
     vm = require('node:vm'),
     path = require('node:path');
+const { gasScriptSource } = require('./gas-script-source');
 const root = path.resolve(__dirname, '..');
 const QR = vm.runInNewContext(
-    fs
-        .readFileSync(path.join(root, 'src/QRSupport.html'), 'utf8')
-        .replace(/^<script>\s*/, '')
-        .replace(/<\/script>\s*$/, '') + '\nQRSupport',
+    gasScriptSource(fs.readFileSync(path.join(root, 'src/QRSupport.html'), 'utf8')) + '\nQRSupport',
     { TextDecoder, Uint8Array }
 );
 const fx = JSON.parse(

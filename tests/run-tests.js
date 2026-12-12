@@ -2,6 +2,7 @@
 const fs = require('node:fs'),
     path = require('node:path'),
     { spawnSync } = require('node:child_process');
+const { gasScriptSource } = require('./gas-script-source');
 const { evaluateTap, sourceHash, manualResults } = require('./quality-gates');
 const root = path.resolve(__dirname, '..'),
     docs = path.join(root, 'docs'),
@@ -39,10 +40,7 @@ nodeLog += step('publicGuard', ['tests/public-check.js']);
 for (const f of ['Core.js', 'Code.js']) nodeLog += step('syntax_' + f, ['--check', 'src/' + f]);
 for (const name of ['Client', 'QRSupport'])
     nodeLog += step('syntax_' + name, ['--check', '-'], {
-        input: fs
-            .readFileSync(path.join(root, 'src/' + name + '.html'), 'utf8')
-            .replace(/^<script>\s*/, '')
-            .replace(/<\/script>\s*$/, '')
+        input: gasScriptSource(fs.readFileSync(path.join(root, 'src/' + name + '.html'), 'utf8'))
     });
 const unitLog = step('unitAndIntegration', [
     '--experimental-test-coverage',
