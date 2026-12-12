@@ -795,7 +795,7 @@ function qrModeLabel() {
             ? 'ブラウザAPI（QR連結の検証不可）'
             : '画像非対応（CSV・文字列を使用）';
 }
-function zxingRead(reader, pixels) {
+async function zxingRead(reader, pixels) {
     const z = window.ZXing;
     let { width, height } = pixels;
     let grey = new Uint8ClampedArray(width * height);
@@ -815,6 +815,8 @@ function zxingRead(reader, pixels) {
             break;
         } catch (_) {
             if (turns === 3) return null;
+            // Let the browser render or handle input before retrying a large crop.
+            if (grey.length >= 1_000_000) await new Promise((resolve) => setTimeout(resolve, 0));
             const rotated = new Uint8ClampedArray(grey.length);
             for (let y = 0; y < height; y++)
                 for (let x = 0; x < width; x++)
@@ -952,7 +954,7 @@ async function decodeFile(file) {
                 for (let n = 0; n < 12; n++) {
                     const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
                     let hit;
-                    if (zxing) hit = zxingRead(reader, pixels);
+                    if (zxing) hit = await zxingRead(reader, pixels);
                     else {
                         const r = window.jsQR(pixels.data, pixels.width, pixels.height, {
                             inversionAttempts: 'attemptBoth'

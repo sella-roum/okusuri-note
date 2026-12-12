@@ -309,6 +309,33 @@ async function qr(browser, dir = fixture) {
                 expected.map((x) => read(x + '.txt', dir)).sort(),
                 name
             );
+        if (dir === fixture) {
+            const retry = await p.evaluate(async () => {
+                const pixels = new ImageData(1000, 1000);
+                const row = new Uint8ClampedArray(pixels.width * 4).fill(255);
+                for (let x = 0; x < pixels.width; x++) {
+                    if (Math.floor(x / 8) % 2 === 0) row.fill(0, x * 4, x * 4 + 3);
+                }
+                for (let y = 0; y < pixels.height; y++) pixels.data.set(row, y * row.length);
+                const reader = new window.ZXing.QRCodeReader();
+                const decode = reader.decode.bind(reader);
+                let attempts = 0,
+                    timerFired = false,
+                    yielded = false;
+                reader.decode = (...args) => {
+                    attempts++;
+                    if (attempts === 1)
+                        setTimeout(() => {
+                            timerFired = true;
+                        }, 0);
+                    if (attempts === 2) yielded = timerFired;
+                    return decode(...args);
+                };
+                const result = await window.zxingRead(reader, pixels);
+                return { result, attempts, yielded };
+            });
+            assert.deepEqual(retry, { result: null, attempts: 4, yielded: true });
+        }
     });
 }
 async function structuredAppend(browser, dir = fixture) {
