@@ -23,13 +23,10 @@ function denyAll(ctx) {
     for (const method of methods) assert.equal(ctx[method](), null, method);
 }
 
-test('ACCESS-01 every public entrypoint denies unknown identity before any storage access', () => {
+test('ACCESS-01 all public entrypoints deny before storage access', () => {
     const { ctx, auth, props, rows, files, cache } = env();
-    const publicNames = [
-        ...fs.readFileSync(require.resolve('../src/Code.js'), 'utf8').matchAll(
-            /^function (\w+)\(/gm
-        )
-    ]
+    const code = fs.readFileSync(require.resolve('../src/Code.js'), 'utf8');
+    const publicNames = [...code.matchAll(/^function (\w+)\(/gm)]
         .map((match) => match[1])
         .filter((name) => !name.endsWith('_'));
     assert.deepEqual(publicNames.sort(), ['doGet', ...methods].sort());
@@ -45,7 +42,8 @@ test('ACCESS-01 every public entrypoint denies unknown identity before any stora
         denyAll(ctx);
     }
     auth.active = 'owner@example.com';
-    for (const raw of [undefined, '', ' ', 'not-an-email', 'owner@example.com,', '*@example.com']) {
+    const invalid = [undefined, '', ' ', 'not-an-email', 'owner@example.com,', '*@example.com'];
+    for (const raw of invalid) {
         props.ALLOWED_EMAILS = raw;
         denyAll(ctx);
     }
@@ -54,7 +52,7 @@ test('ACCESS-01 every public entrypoint denies unknown identity before any stora
     assert.equal(cache.size, 0);
 });
 
-test('ACCESS-02 exact normalized match, multiple entries and revocation on subsequent calls', () => {
+test('ACCESS-02 normalized exact match and revocation', () => {
     const { ctx, auth, props } = env();
     props.ALLOWED_EMAILS = ' OWNER@example.com , second@example.com ';
     assert.equal(ctx.doGet().name, 'Index');
