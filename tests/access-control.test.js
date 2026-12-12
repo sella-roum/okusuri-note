@@ -32,9 +32,8 @@ test('ACCESS-01 all public entrypoints deny before storage access', () => {
         .filter((name) => /\.(?:js|gs)$/.test(name))
         .flatMap((name) => {
             const code = fs.readFileSync(path.join(src, name), 'utf8');
-            return [...code.matchAll(/^(?:async\s+)?function\s+(\w+)\s*\(/gm)].map(
-                (match) => match[1]
-            );
+            const matches = code.matchAll(/^(?:async\s+)?function\s+(\w+)\s*\(/gm);
+            return [...matches].map((match) => match[1]);
         })
         .filter((name) => !name.endsWith('_'));
     assert.deepEqual(publicNames.sort(), ['doGet', ...methods].sort());
@@ -95,7 +94,8 @@ test('ACCESS-03 identity and property failures fail closed without owner fallbac
 
 test('ACCESS-04 denied valid requests cannot read or change a populated ledger', () => {
     const { ctx, auth, rows, files, cache } = env();
-    const source = 'JAHISTC08,1\n5,20261212,1\n11,架空薬局\n51,架空病院\n201,1,架空薬A,3,錠,1,,1\n301,1,毎食後,7,日分,1,1,,1';
+    const source =
+        'JAHISTC08,1\n5,20261212,1\n11,架空薬局\n51,架空病院\n201,1,架空薬A,3,錠,1,,1\n301,1,毎食後,7,日分,1,1,,1';
     const hash = ctx.previewImport([source]).documents[0].hash;
     const req = {
         id: 'r-access-seed-00000001',
