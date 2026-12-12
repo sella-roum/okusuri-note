@@ -678,10 +678,11 @@ async function accessRecovery(browser) {
         assert.equal(requests.filter((r) => r.name === 'mutate').length, 1);
         assert.equal(rpc('getData', []).rows, before.rows + 1);
         assert.deepEqual(rpc('getData', []).result.lots, saved.reply.result.lots);
-        assert.deepEqual(
-            await p.evaluate((k) => [localStorage.getItem(k), localStorage.getItem(k + '.hash')], key),
-            [null, null]
+        const remaining = await p.evaluate(
+            (k) => [localStorage.getItem(k), localStorage.getItem(k + '.hash')],
+            key
         );
+        assert.deepEqual(remaining, [null, null]);
         assert(await p.evaluate('pendingId() === null && !accessDenied && ready'));
     });
 }
