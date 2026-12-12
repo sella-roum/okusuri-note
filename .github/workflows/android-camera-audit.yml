@@ -29,9 +29,12 @@ jobs:
                   set -euo pipefail
                   test -c /dev/kvm
                   sudo chmod a+rw /dev/kvm
+                  sdkmanager_bin="$(find "${ANDROID_HOME}/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+                  test -x "$sdkmanager_bin"
+                  +""$sdkmanager_bin" --install emulator platform-tools 'system-images;android-30;google_apis_playstore;x86_64'"+
                   "${ANDROID_HOME}/emulator/emulator" -accel-check
-                  sdkmanager --install 'system-images;android-30;google_apis_playstore;x86_64'
-                  printf 'no\n' | avdmanager create avd --force --name qa-camera --package 'system-images;android-30;google_apis_playstore;x86_64' --device 'pixel_4'
+                  echo "${ANDROID_HOME}/platform-tools" >> "$GITHUB_PATH"
+                  printf 'no\n' | "$(dirname "$sdkmanager_bin")/avdmanager" create avd --force --name qa-camera --package 'system-images;android-30;google_apis_playstore;x86_64' --device 'pixel_4'
             - name: Exercise the Android Chrome file picker and native camera
               run: |
                   set -euo pipefail
