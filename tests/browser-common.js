@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const ROOT = path.resolve(__dirname,'..');
+const ROOT = path.resolve(__dirname, '..');
 const MOCK = `<script>
 const mockLot={id:'r-aaaaaaaaaaaaaaaa',name:'架空薬A',initial:2100000,balance:2100000,unit:'錠',date:'2026-12-12',pharmacy:'架空薬局',hospital:'架空病院',usage:'毎食後',schedule:{mode:'daily',start:'2026-12-12',end:'',slots:[{time:'08:00',qty:100000,label:'朝食後'}]}};
 const mockState={lots:[mockLot],imports:[],logs:[],adjustments:[],usedSlots:{},today:'2026-12-12'};
@@ -18,18 +18,39 @@ const google={script:{get run(){let ok,bad;return new Proxy({withSuccessHandler(
   if(reply.error)bad({message:reply.error});else ok(reply.result);
 };}});}}};
 </script>`;
-function html(mock = MOCK, src = path.join(ROOT,'src')) {
- let value = fs.readFileSync(path.join(src,'Index.html'),'utf8');
- for(const name of ['Styles','QRDecoder','QRSupport','Client']) value=value.replace(`<?!= include_('${name}'); ?>`,()=> (name==='Client'?mock:'')+fs.readFileSync(path.join(src,name+'.html'),'utf8'));
- return value.replace('<base target="_top">','').replace('<head>','<head><meta name="viewport" content="width=device-width, initial-scale=1">');
+function html(mock = MOCK, src = path.join(ROOT, 'src')) {
+    let value = fs.readFileSync(path.join(src, 'Index.html'), 'utf8');
+    for (const name of ['Styles', 'QRDecoder', 'QRSupport', 'Client'])
+        value = value.replace(
+            `<?!= include_('${name}'); ?>`,
+            () =>
+                (name === 'Client' ? mock : '') +
+                fs.readFileSync(path.join(src, name + '.html'), 'utf8')
+        );
+    return value
+        .replace('<base target="_top">', '')
+        .replace(
+            '<head>',
+            '<head><meta name="viewport" content="width=device-width, initial-scale=1">'
+        );
 }
 async function withPage(browser, options, fn) {
- const page=await browser.newPage({viewport:{width:390,height:844},timezoneId:'Asia/Tokyo',...options});
- const errors=[];page.on('pageerror',e=>errors.push(String(e)));
- try {await fn(page);assert.deepEqual(errors,[]);} finally {await page.close();}
+    const page = await browser.newPage({
+        viewport: { width: 390, height: 844 },
+        timezoneId: 'Asia/Tokyo',
+        ...options
+    });
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    try {
+        await fn(page);
+        assert.deepEqual(errors, []);
+    } finally {
+        await page.close();
+    }
 }
-const button=(p,name)=>p.getByRole('button',{name,exact:true});
-const heading=(p,name)=>p.getByRole('heading',{name,exact:true});
-const text=(p,t)=>p.getByText(t,{exact:true});
-const label=(p,t)=>p.getByLabel(t,{exact:true});
-module.exports={ROOT,MOCK,BRIDGE,html,withPage,button,heading,text,label};
+const button = (p, name) => p.getByRole('button', { name, exact: true });
+const heading = (p, name) => p.getByRole('heading', { name, exact: true });
+const text = (p, t) => p.getByText(t, { exact: true });
+const label = (p, t) => p.getByLabel(t, { exact: true });
+module.exports = { ROOT, MOCK, BRIDGE, html, withPage, button, heading, text, label };
