@@ -561,15 +561,46 @@ async function qrImport(browser) {
         await show(heading(p, 'お薬手帳を始める'));
         await button(p, 'QR / CSV 取り込み').click();
         const f = JSON.parse(read('structured-append.json'))[0];
-        const upload = label(p, 'QR画像・CSVファイル');
+        const shoot = async (name, file) => {
+            const trigger = button(p, name);
+            const [picker] = await Promise.all([
+                p.waitForEvent('filechooser'),
+                trigger.press('Enter')
+            ]);
+            const input = picker.element();
+            assert.equal(await input.getAttribute('accept'), 'image/*');
+            assert.equal(await input.getAttribute('capture'), 'environment');
+            assert.equal(picker.isMultiple(), false);
+            await picker.setFiles(file);
+        };
         const reset = button(p, 'QR連結の読み取り状態をリセット');
+        const next = button(p, '次を撮る');
+        const first = path.join(fixture, f.parts[1].name + '.png');
         assert.equal(await reset.count(), 0);
-        await upload.setInputFiles(path.join(fixture, f.parts[1].name + '.png'));
-        await show(p.locator('#page .warn').filter({ hasText: 'QR連結 1 / 2' }));
+        await shoot('QRを撮る', first);
+        const pending = p.locator('#page .warn').filter({ hasText: 'QR連結 1 / 2' });
+        await show(pending);
         await show(reset);
+        assert(await next.evaluate((el) => document.activeElement === el));
         assert(await button(p, '解析・確認').isDisabled());
-        await upload.setInputFiles(path.join(fixture, f.parts[0].name + '.png'));
+        await shoot('次を撮る', first);
+        await show(pending);
+        await shoot('次を撮る', {
+            name: 'synthetic-unreadable.jpg',
+            mimeType: 'image/jpeg',
+            buffer: Buffer.from('not an image')
+        });
+        await show(p.locator('#status').filter({ hasText: 'synthetic-unreadable.jpg' }));
+        await show(pending);
+        await shoot('次を撮る', path.join(fixture, f.parts[0].name + '.png'));
         await show(text(p, '読み取り完了：1件'));
+        await shoot('次を撮る', path.join(fixture, 'utf8.png'));
+        await show(text(p, '読み取り完了：1件'));
+        await shoot('次を撮る', path.join(fixture, 'second.png'));
+        await show(text(p, '読み取り完了：2件'));
+        await shoot('次を撮る', []);
+        await show(text(p, '取り込み候補 2 件'));
+        await button(p, '除外').nth(1).click();
         await show(reset);
         await reset.click();
         assert.equal(await reset.count(), 0);
