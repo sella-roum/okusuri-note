@@ -1,0 +1,41 @@
+{
+  "name": "okusuri-gas",
+  "private": true,
+  "description": "Personal medication notebook GAS development tools",
+  "engines": {
+    "node": "26.15.0",
+    "npm": "11.21.3"
+  },
+  "scripts": {
+    "lint": "node tests/repo-checks.js lint",
+    "format": "node tests/repo-checks.js format",
+    "format:check": "node tests/repo-checks.js format-check",
+    "test": "node tests/ci-unit.js",
+    "test:mutation": "node tests/mutation-check.js",
+    "test:browser": "node tests/run-browser.js browser",
+    "test:qr": "node tests/run-browser.js qr",
+    "test:performance": "node tests/run-browser.js performance",
+    "test:a11y": "node tests/run-browser.js a11y",
+    "test:all": "node tests/run-tests.js",
+    "vendor:qr": "node scripts/vendor-zxing.js",
+    "check:public": "node tests/public-check.js",
+    "test:security-policy": "node --test tests/security-policy.test.js",
+    "check:runtime": "node scripts/check-runtime.js",
+    "test:runtime-policy": "node --test tests/runtime-policy.test.js",
+    "generate:qr": "node tests/generate-qr-fixtures.js",
+    "setup": "node scripts/install-dev.js",
+    "install:browsers": "playwright install --with-deps chromium firefox webkit",
+    "install:browser": "playwright install --with-deps",
+    "audit": "npm audit --json"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@zxing/library": "0.23.0",
+    "axe-core": "4.14.1",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "prettier": "3.10.2",
+    "specqr": "2.4.0"
+  },
+  "packageManager": "npm@11.21.3"
+}

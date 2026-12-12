@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <base target="_top">
+    <meta charset="utf-8">
+    <title>お薬手帳</title>
+    <?!= include_('Styles'); ?>
+</head>
+<body>
+    <header><h1>お薬手帳</h1></header>
+    <nav id="nav" aria-label="メニュー"></nav>
+    <main>
+        <div id="status" role="status" aria-live="polite"></div>
+        <section id="page"><p>読み込み中…</p><button onclick="location.reload()">再読み込み</button></section>
+    </main>
+    <dialog id="dialog" aria-labelledby="dialogTitle">
+        <form id="dialogForm">
+            <h2 id="dialogTitle"></h2>
+            <div id="dialogBody"></div>
+            <div class="dialog-footer">
+                <div id="dialogStatus" role="alert" aria-live="assertive"></div>
+                <div class="actions">
+                    <button type="button" class="secondary" id="cancel">閉じる</button>
+                    <button type="submit" id="save">保存</button>
+                </div>
+            </div>
+        </form>
+    </dialog>
+    <?!= include_('QRDecoder'); ?>
+    <?!= include_('QRSupport'); ?>
+    <?!= include_('Client'); ?>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{
+  "gasAcceptance": {"status":"NOT_RUN","sourceHash":"","testedAt":"","environment":"","evidence":""},
+  "pharmacyQr": {"status":"NOT_RUN","sourceHash":"","testedAt":"","environment":"","evidence":""},
+  "realPerformance": {"status":"NOT_RUN","sourceHash":"","testedAt":"","environment":"","evidence":""},
+  "accessControl": {"status":"NOT_RUN","sourceHash":"","testedAt":"","environment":"","evidence":""}
+}

@@ -1,0 +1,19 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const root=path.resolve(__dirname,'..');
+const QR=vm.runInNewContext(fs.readFileSync(path.join(root,'src/QRSupport.html'),'utf8').replace(/^<script>\s*/,'').replace(/<\/script>\s*$/,'')+'\nQRSupport',{TextDecoder,Uint8Array});
+const fx=JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/qr/structured-append.json'),'utf8'));
+const ZXing={ResultMetadataType:{STRUCTURED_APPEND_SEQUENCE:1,STRUCTURED_APPEND_PARITY:2,BYTE_SEGMENTS:3}};
+const result=(p,raw=p.raw)=>({getResultMetadata:()=>new Map([[1,p.sequence],[2,p.parity],[3,[Uint8Array.from(p.bytes)]]]),getRawBytes:()=>Uint8Array.from(raw),getText:()=> 'synthetic decoder text'});
+const plain=x=>JSON.parse(JSON.stringify(x));
+test('QR-SA byte mode metadata, reversed order, UTF-8 and Shift_JIS including split multibyte',()=>{
+    for(const f of fx){const c=QR.collector(); const [a,b]=f.parts.map(p=>QR.part(result(p),ZXing));
+        assert.equal(c.add(b),null);assert.deepEqual(plain(c.pending()),{total:2,received:1,missing:[1]});assert.equal(c.add(b),null);assert.equal(c.add(a),f.text);assert.equal(c.pending(),null);}
+});
+test('QR-SA rejects invalid raw mode, sequence, conflicting parts, mixed groups and parity mismatch',()=>{
+    const [a,b]=fx[0].parts.map(p=>QR.part(result(p),ZXing)); const c=QR.collector();
+    const raw=fx[0].parts[0].raw.slice();raw[0]=raw[0]^16;assert.throws(()=>QR.part(result(fx[0].parts[0],raw),ZXing));
+    assert.throws(()=>QR.part(result({...fx[0].parts[0],sequence:255}),ZXing));
+    c.add(a);assert.throws(()=>c.add({...a,bytes:[1]}));assert.throws(()=>c.add({...b,parity:(b.parity+1)%256}));assert.throws(()=>c.add({...b,bytes:b.bytes.map((x,i)=>i?x:x^1)}),/パリティ/);
+    assert.equal(c.pending(),null);c.add(a);c.reset();assert.equal(c.pending(),null);
+});
