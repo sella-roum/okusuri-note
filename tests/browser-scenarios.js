@@ -532,7 +532,92 @@ async function qrImport(browser) {
         assert.equal(rpc('getData', []).result.lots.length, 2);
     });
 }
+async function accessRevocation(browser) {
+    const blank = async (p) => {
+        await p.waitForFunction('accessDenied && document.body.childElementCount === 0');
+        assert(await p.evaluate('!ready && !data.lots.length && !bookCache && !sources.length'));
+    };
+    const owner = 'owner@example.com';
+    const access = { allowedEmails: '' };
+    const rpc = createBackend(false, access);
+    await withPage(browser, {}, async (p) => {
+        await p.exposeFunction('bridge', rpc);
+        await load(p, BRIDGE);
+        await blank(p);
+    });
+    access.allowedEmails = owner;
+    await withPage(browser, {}, async (p) => {
+        await p.exposeFunction('bridge', rpc);
+        await load(p, BRIDGE);
+        await show(heading(p, '服薬予定'));
+        const before = rpc('getData', []);
+        await button(p, 'この時刻をまとめて記録').click();
+        await button(p, 'すべて服用した（個別変更可）').click();
+        access.allowedEmails = '';
+        await button(p, '保存').click();
+        await blank(p);
+        assert(await p.evaluate('!!memoryPending'));
+        access.allowedEmails = owner;
+        const after = rpc('getData', []);
+        assert.equal(after.rows, before.rows);
+        assert.deepEqual(after.result.lots, before.result.lots);
+    });
+    for (const method of ['exportBackup', 'getOriginal', 'operationStatus']) {
+        access.allowedEmails = owner;
+        await withPage(browser, {}, async (p) => {
+            let downloads = 0;
+            p.on('download', () => downloads++);
+            await p.exposeFunction('bridge', rpc);
+            await load(p, BRIDGE);
+            await show(heading(p, '服薬予定'));
+            access.allowedEmails = '';
+            if (method === 'exportBackup') {
+                await button(p, '設定').click();
+                await button(p, 'バックアップを出力').click();
+            } else {
+                const expression = `api('${method}', 'synthetic').then(() => false, () => true)`;
+                assert.equal(await p.evaluate(expression), true);
+            }
+            await blank(p);
+            assert.equal(downloads, 0);
+        });
+    }
+}
+async function accessLateResponse(browser) {
+    const access = { allowedEmails: 'owner@example.com' };
+    const rpc = createBackend(false, access);
+    let release;
+    let started;
+    const waiting = new Promise((resolve) => {
+        started = resolve;
+    });
+    await withPage(browser, {}, async (p) => {
+        await p.exposeFunction('bridge', (name, args) => {
+            const reply = rpc(name, args);
+            if (name !== 'getBook') return reply;
+            return new Promise((resolve) => {
+                release = () => resolve(reply);
+                started();
+            });
+        });
+        await load(p, BRIDGE);
+        await show(heading(p, '服薬予定'));
+        await button(p, 'お薬手帳').click();
+        await waiting;
+        access.allowedEmails = '';
+        assert.equal(await p.evaluate("api('getData').then(() => false, () => true)"), true);
+        await p.waitForFunction('accessDenied && document.body.childElementCount === 0');
+        release();
+        // A subsequent allowed response cannot unlock this document.
+        assert.equal(await p.evaluate("api('getData').then(() => false, () => true)"), true);
+        await p.waitForTimeout(100);
+        assert(await p.evaluate('!ready && !bookCache && !data.lots.length'));
+        assert.equal(await p.locator('body > *').count(), 0);
+    });
+}
 module.exports = {
+    accessRevocation,
+    accessLateResponse,
     staleAdjustment,
     initialRetry,
     qrImport,

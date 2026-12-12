@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const { env } = require('./gas-mock');
 
 const methods = [
@@ -25,9 +26,16 @@ function denyAll(ctx) {
 
 test('ACCESS-01 all public entrypoints deny before storage access', () => {
     const { ctx, auth, props, rows, files, cache } = env();
-    const code = fs.readFileSync(require.resolve('../src/Code.js'), 'utf8');
-    const publicNames = [...code.matchAll(/^function (\w+)\(/gm)]
-        .map((match) => match[1])
+    const src = path.join(__dirname, '../src');
+    const publicNames = fs
+        .readdirSync(src)
+        .filter((name) => /\.(?:js|gs)$/.test(name))
+        .flatMap((name) => {
+            const code = fs.readFileSync(path.join(src, name), 'utf8');
+            return [...code.matchAll(/^(?:async\s+)?function\s+(\w+)\s*\(/gm)].map(
+                (match) => match[1]
+            );
+        })
         .filter((name) => !name.endsWith('_'));
     assert.deepEqual(publicNames.sort(), ['doGet', ...methods].sort());
     const forbidden = () => assert.fail('protected service called by denied user');
@@ -83,4 +91,61 @@ test('ACCESS-03 identity and property failures fail closed without owner fallbac
     }
     auth.active = '';
     denyAll(ctx);
+});
+
+test('ACCESS-04 denied valid requests cannot read or change a populated ledger', () => {
+    const { ctx, auth, rows, files, cache } = env();
+    const source = 'JAHISTC08,1\n5,20261212,1\n11,架空薬局\n51,架空病院\n201,1,架空薬A,3,錠,1,,1\n301,1,毎食後,7,日分,1,1,,1';
+    const hash = ctx.previewImport([source]).documents[0].hash;
+    const req = {
+        id: 'r-access-seed-00000001',
+        type: 'import',
+        payload: { sources: [source], hash, quantities: ['12'] }
+    };
+    ctx.mutate(req);
+    const backup = ctx.exportBackup();
+    const state = JSON.stringify([rows, [...files.keys()], [...cache]]);
+    const forbidden = () => assert.fail('protected service called by denied user');
+    ctx.LockService.getScriptLock = forbidden;
+    ctx.SpreadsheetApp.openById = forbidden;
+    ctx.DriveApp.getFolderById = forbidden;
+    ctx.DriveApp.getFileById = forbidden;
+    ctx.CacheService.getScriptCache = forbidden;
+    auth.active = 'other@example.com';
+    const requests = {
+        setup: [],
+        getData: [],
+        operationStatus: [req.id, req],
+        getBook: [],
+        getHistory: [{ offset: 0 }],
+        previewImport: [[source]],
+        mutate: [{ ...req, id: 'r-access-other-00000002' }],
+        getOriginal: [hash],
+        exportBackup: [],
+        rebuildData: [],
+        restoreBackup: [backup, '空の台帳に復元']
+    };
+    for (const [name, args] of Object.entries(requests))
+        assert.equal(ctx[name](...args), null, name);
+    assert.equal(JSON.stringify([rows, [...files.keys()], [...cache]]), state);
+});
+
+test('ACCESS-05 malformed entries reject the whole allowlist', () => {
+    const { ctx, props } = env();
+    for (const invalid of [
+        'other..user@example.com',
+        '.other@example.com',
+        'other.@example.com',
+        'other@-example.com',
+        'other@example-.com',
+        'other@exam_ple.com',
+        'other@example.com@',
+        'a'.repeat(65) + '@example.com',
+        'other@' + 'a'.repeat(64) + '.com'
+    ]) {
+        props.ALLOWED_EMAILS = 'owner@example.com,' + invalid;
+        assert.equal(ctx.getData(), null, invalid);
+    }
+    props.ALLOWED_EMAILS = 'owner@example.com,other+tag@sub.example.com';
+    assert.equal(ctx.getData().lots.length, 0);
 });

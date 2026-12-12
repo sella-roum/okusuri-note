@@ -21,3 +21,7 @@ test('generated structured append images @qr', async ({ browser }) =>
 test('stale inventory adjustment @browser', async ({ browser }) => s.staleAdjustment(browser));
 test('initial load retry @browser', async ({ browser }) => s.initialRetry(browser));
 test('QR image import through inventory @qr', async ({ browser }) => s.qrImport(browser));
+test('access revocation denies saves and downloads @browser', async ({ browser }) =>
+    s.accessRevocation(browser));
+test('access revocation ignores late response @browser', async ({ browser }) =>
+    s.accessLateResponse(browser));

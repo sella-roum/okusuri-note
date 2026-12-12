@@ -2,7 +2,15 @@
 function normalizeEmail_(value) {
     if (typeof value !== 'string') return '';
     const email = value.trim().toLowerCase();
-    return /^[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(email) ? email : '';
+    const [local, domain, extra] = email.split('@');
+    if (!local || !domain || extra !== undefined || email.length > 254 || local.length > 64)
+        return '';
+    if (!/^[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*$/.test(local)) return '';
+    const labels = domain.split('.');
+    if (labels.length < 2) return '';
+    return labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+        ? email
+        : '';
 }
 
 /** Check the Google-authenticated caller, never a client argument or effective user. */

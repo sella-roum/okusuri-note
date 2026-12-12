@@ -115,3 +115,5 @@ QRSupportはZXingのStructured Appendメタデータと単一バイトモード�
 ## メール許可リスト
 
 本人限定デプロイに加え、全公開サーバー関数の先頭で `ALLOWED_EMAILS` とGoogleの実アクセスユーザーを照合する。拒否時は空HTMLまたはnullを返し、既存台帳へアクセスしない。詳細は [ACCESS_CONTROL.md](ACCESS_CONTROL.md)。
+
+RPCのnullは共通APIで認可拒否として扱い、現在の文書を空白化する。以後のRPCと遅延応答を拒否し、再読込まで復帰しない。既存の未確定操作ID/hashは維持する。通常の通信障害と認可拒否を区別する。

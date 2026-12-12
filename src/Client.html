@@ -21,13 +21,54 @@ const card = () => el('div', undefined, 'card');
 const row = () => el('div', undefined, 'row');
 const muted = (s) => el('p', s, 'muted');
 const fmt = (n) => String(n / 100000);
+let accessDenied = false;
+const accessError = () => Error('ACCESS_DENIED');
+function requireAccess() {
+    if (accessDenied) throw accessError();
+}
+function clearAccessState() {
+    data = { lots: [], imports: [], logs: [], adjustments: [], usedSlots: {}, today: '' };
+    sources = [];
+    preview = null;
+    dialogReq = null;
+    bookCache = null;
+    importDraft.clear();
+    pasteDraft = '';
+    searchBook = '';
+    searchStock = '';
+    historyDay = '';
+    historyOffset = 0;
+    historyGeneration++;
+    expandedStock.clear();
+    qrCollector.reset();
+    lastFetched = '';
+    ready = false;
+}
+function denyAccess() {
+    if (accessDenied) return;
+    accessDenied = true;
+    clearAccessState();
+    // The pending operation ID/hash is deliberately retained for recovery after reauthorization.
+    document.title = '';
+    document.body.replaceChildren();
+}
 const api = (name, ...args) =>
-    new Promise((resolve, reject) =>
+    new Promise((resolve, reject) => {
+        if (accessDenied) {
+            reject(accessError());
+            return;
+        }
         google.script.run
-            .withSuccessHandler(resolve)
-            .withFailureHandler((e) => reject(new Error(e.message || '通信エラー')))
-            [name](...args)
-    );
+            .withSuccessHandler((result) => {
+                if (result === null) denyAccess();
+                if (accessDenied) reject(accessError());
+                else resolve(result);
+            })
+            .withFailureHandler((e) =>
+                reject(accessDenied ? accessError() : new Error(e.message || '通信エラー'))
+            )
+            [name](...args);
+    });
 let data = { lots: [], imports: [], logs: [], adjustments: [], usedSlots: {}, today: '' },
     page = '今日',
     busy = false,
@@ -40,6 +81,7 @@ let memoryPending = null,
     memoryPendingHash = null,
     lastFetched = '';
 function acceptData(next) {
+    requireAccess();
     data = next;
     lastFetched = nowLocal().replace('T', ' ');
 }
@@ -112,6 +154,7 @@ function markPending(id, expected, digest = null) {
     }
 }
 function navigate(t) {
+    if (accessDenied) return;
     page = t;
     render();
     window.scrollTo(0, 0);
@@ -136,6 +179,7 @@ async function recover() {
     }
 }
 function status(s, error = false) {
+    if (accessDenied) return;
     const n = $('dialog').open ? $('dialogStatus') : $('status');
     n.textContent = s;
     n.className = error ? 'warn' : '';
@@ -157,7 +201,7 @@ function setBusy(v) {
     });
 }
 async function run(fn) {
-    if (busy) return;
+    if (busy || accessDenied) return;
     setBusy(true);
     document.body.setAttribute('aria-busy', 'true');
     if ($('dialog').open) {
@@ -169,9 +213,13 @@ async function run(fn) {
     } catch (e) {
         status(e.message, true);
     } finally {
-        setBusy(false);
-        $('save').textContent = '保存';
-        document.body.setAttribute('aria-busy', 'false');
+        if (accessDenied) {
+            clearAccessState();
+        } else {
+            setBusy(false);
+            $('save').textContent = '保存';
+            document.body.setAttribute('aria-busy', 'false');
+        }
     }
 }
 function newId() {
@@ -189,11 +237,14 @@ async function mutate(type, payload, req) {
         old = pendingId();
     if (old && old !== r.id)
         throw Error('未確定の保存があります。設定から保存結果を確認してください');
-    markPending(r.id, null, await requestDigest(r));
+    const digest = await requestDigest(r);
+    requireAccess();
+    markPending(r.id, null, digest);
     try {
         const result = await api('mutate', r);
         acceptData(result);
     } catch (e) {
+        requireAccess();
         try {
             const checked = await api('operationStatus', r.id, r);
             if (checked.committed) acceptData(checked.data);
@@ -209,11 +260,13 @@ async function mutate(type, payload, req) {
                 );
             }
         } catch (checkError) {
+            requireAccess();
             if (pendingId() === r.id)
                 throw Error('保存結果未確定。同じ内容で再試行できます。' + checkError.message);
             throw checkError;
         }
     }
+    requireAccess();
     markPending(null, r.id);
     bookCache = null;
     status('保存しました');
@@ -263,6 +316,7 @@ $('dialog').addEventListener('cancel', (e) => {
     if (busy) e.preventDefault();
 });
 function download(name, content, type = 'application/json') {
+    requireAccess();
     const a = el('a');
     const u = URL.createObjectURL(new Blob([content], { type }));
     a.href = u;
@@ -273,6 +327,7 @@ function download(name, content, type = 'application/json') {
     setTimeout(() => URL.revokeObjectURL(u), 1000);
 }
 function render() {
+    if (accessDenied) return;
     const nav = $('nav');
     if (!nav.childNodes.length)
         tabs.forEach((t, i) => {
@@ -853,6 +908,7 @@ async function zxingRead(reader, pixels) {
             [-0.27, 1.27]
         ].map(([a, b]) => ({ x: tl.x + a * u.x + b * v.x, y: tl.y + a * u.y + b * v.y }));
     }
+    requireAccess();
     return { value: qrCollector.add(QRSupport.part(r, z)), corners };
 }
 async function getDetector() {
@@ -1018,12 +1074,14 @@ function importPage(p) {
                 status('読み取り中 ' + (i + 1) + ' / ' + f.files.length + '：' + file.name);
                 try {
                     for (const source of await decodeFile(file)) {
+                        requireAccess();
                         if (!sources.includes(source)) {
                             if (sources.length >= 100) throw Error('一度に100件まで取り込めます');
                             sources.push(source);
                         }
                     }
                 } catch (e) {
+                    requireAccess();
                     errors.push(file.name + ': ' + e.message);
                 }
             }
@@ -1318,6 +1376,7 @@ function stockPage(p) {
                 Number(lowStock(a.planned, a.g.balance, a.per))
         );
     function update() {
+        if (accessDenied) return;
         list.replaceChildren();
         const term = search.value.trim().normalize('NFKC').toLowerCase();
         for (const { key, g, planned, per } of groups) {
@@ -1353,6 +1412,7 @@ function stockPage(p) {
             details.append(el('summary', '調剤別の内訳・操作（' + visible.length + '件）'));
             let built = false;
             function buildDetails() {
+                if (accessDenied) return;
                 if (built) return;
                 built = true;
                 for (const l of visible) {
@@ -1422,6 +1482,7 @@ function stockPage(p) {
             details.open = visible.length === 1 || expandedStock.has(key);
             if (details.open) buildDetails();
             details.ontoggle = () => {
+                if (accessDenied) return;
                 if (details.open) {
                     expandedStock.add(key);
                     buildDetails();
@@ -1454,6 +1515,7 @@ function bookPage(p) {
     p.append(list);
     let offset = 0;
     const update = () => {
+        if (accessDenied) return;
         list.replaceChildren();
         const byImport = new Map();
         for (const l of data.lots) {
@@ -1856,6 +1918,7 @@ let refreshInFlight = false,
     lastRefresh = 0;
 async function refresh() {
     if (
+        accessDenied ||
         !ready ||
         busy ||
         refreshInFlight ||
@@ -1879,7 +1942,7 @@ async function refresh() {
                 $('lastFetched').textContent = '最終取得：' + lastFetched + '（日本時間）';
         }
     } catch (_) {
-        if (!busy && !$('dialog').open && page === '今日')
+        if (!accessDenied && !busy && !$('dialog').open && page === '今日')
             status(
                 '自動更新できませんでした。表示が最新でない可能性があります。更新ボタンから再試行してください。',
                 true
@@ -1899,7 +1962,7 @@ function initialize() {
         try {
             acceptData(await api('getData'));
         } catch (e) {
-            $('page').replaceChildren(button('再読み込み', initialize));
+            if (!accessDenied) $('page').replaceChildren(button('再読み込み', initialize));
             throw e;
         }
         ready = true;

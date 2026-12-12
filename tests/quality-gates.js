@@ -20,7 +20,9 @@ const REQUIRED = [
     'FAULT-03',
     'ACCESS-01',
     'ACCESS-02',
-    'ACCESS-03'
+    'ACCESS-03',
+    'ACCESS-04',
+    'ACCESS-05'
 ];
 const MANUAL = ['gasAcceptance', 'pharmacyQr', 'realPerformance', 'accessControl'];
 /** Parse the flat Node TAP suite. Missing, skipped, todo and empty suites cannot pass. */
