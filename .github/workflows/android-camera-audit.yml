@@ -34,7 +34,28 @@ jobs:
                   "$sdkmanager_bin" --install emulator platform-tools 'system-images;android-35;google_apis_playstore;x86_64'
                   "${ANDROID_HOME}/emulator/emulator" -accel-check
                   echo "${ANDROID_HOME}/platform-tools" >> "$GITHUB_PATH"
-                  printf 'no\n' | "$(dirname "$sdkmanager_bin")/avdmanager" create avd --force --name qa-camera --package 'system-images;android-35;google_apis_playstore;x86_64' --device 'pixel_4'
+                  avd_root="$RUNNER_TEMP/qa-camera-avd"
+                  mkdir -p "$avd_root/qa-camera.avd"
+                  printf 'avd.ini.encoding=UTF-8\npath=%s/qa-camera.avd\ntarget=android-35\n' "$avd_root" > "$avd_root/qa-camera.ini"
+                  cat > "$avd_root/qa-camera.avd/config.ini" <<'CONFIG'
+                  AvdId=qa-camera
+                  abi.type=x86_64
+                  PlayStore.enabled=true
+                  disk.dataPartition.size=4G
+                  hw.cpu.arch=x86_64
+                  hw.cpu.ncore=2
+                  hw.gpu.enabled=yes
+                  hw.keyboard=yes
+                  hw.lcd.density=420
+                  hw.lcd.height=1920
+                  hw.lcd.width=1080
+                  hw.ramSize=2048
+                  image.sysdir.1=system-images/android-35/google_apis_playstore/x86_64/
+                  tag.id=google_apis_playstore
+                  tag.display=Google Play
+                  CONFIG
+                  echo "ANDROID_AVD_HOME=$avd_root" >> "$GITHUB_ENV"
+                  ANDROID_AVD_HOME="$avd_root" "${ANDROID_HOME}/emulator/emulator" -list-avds | grep -Fx qa-camera
             - name: Exercise the Android Chrome file picker and native camera
               run: |
                   set -euo pipefail
@@ -43,13 +64,16 @@ jobs:
                   "${ANDROID_HOME}/emulator/emulator" -avd qa-camera -accel on -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back "imagefile:${GITHUB_WORKSPACE}/tests/fixtures/qr/utf8.png" > artifacts/android-camera-audit/emulator.log 2>&1 &
                   emu=$!
                   trap 'kill "$emu" 2>/dev/null || true' EXIT
-                  timeout 240 adb wait-for-device
                   for i in {1..80}; do
                     if [[ "$(timeout 4 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
                     if ! kill -0 "$emu" 2>/dev/null; then tail -60 artifacts/android-camera-audit/emulator.log; exit 1; fi
                     sleep 3
                   done
-                  test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+                  if ! test "$(timeout 8 adb shell getprop sys.boot_completed | tr -d '\r')" = 1; then
+                      adb devices -l
+                      tail -80 artifacts/android-camera-audit/emulator.log
+                      exit 1
+                  fi
                   adb shell pm path com.android.chrome
                   node tests/android-qr-camera-smoke.cjs
             - name: Retain only synthetic audit evidence
