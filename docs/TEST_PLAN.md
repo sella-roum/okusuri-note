@@ -90,3 +90,7 @@
 - SEC-01〜04: reviewed GHSAの該当有無、修正版、同版lockfile改変、追加依存の拒否。
 - CI-01/02: 実行レポートの必須名・ブラウザ・個別結果・欠落確認。
 - 3ブラウザそれぞれに基本13件・QR5件、Chromiumで性能1件・axe2件（合計57件）。QR統合は画像選択、分割結合、登録、在庫確認、重複拒否。
+
+## アクセス制御の追加検証
+
+ACCESS-01〜03（`tests/access-control.test.js`）を必須とする。全公開関数、許可・拒否、設定の変更・取得障害、所有者以外のsetupを検証。実GASのアクセス制御受入は [ACCESS_CONTROL.md](ACCESS_CONTROL.md) の試験を追加する。

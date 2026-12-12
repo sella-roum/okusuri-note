@@ -40,3 +40,7 @@ GitHub Actionsの `CI quality gate` は、lint/formatter/lockfile、単体・模
 指定ランタイムの実版と正本・CI・Codespaces設定の一致を必須にする。Node.jsと同梱npmの完全版を照合し、固定されたnpm依存のみをインストールする。ローカル実行で指定版に不一致がある場合はリリース判定を合格にしない。`docs/RUNTIME_VERSIONS.md` 参照。
 
 Playwrightレポートは件数だけでなく必須のテスト名・実行プロジェクト・各結果のpassedを照合する。棚卸しのINV-11、公開ガードPUB-01、自動マージSEC条件、CIレポートCI-01/02を回帰対象とする。
+
+## メール許可リスト
+
+ACCESS-01〜03を必須テストIDとして、拒否時の全公開関数・保護対象サービスへの非到達、許可・除外・取得失敗を検査する。実GASのアクセス制御は `ACCESS_CONTROL.md` の受入試験が別途必要。

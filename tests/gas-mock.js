@@ -5,7 +5,12 @@ const assert = require('node:assert/strict'),
     crypto = require('node:crypto');
 /** Minimal GAS doubles; tests real Code.js and Core.js, not Google services. */
 function env() {
-    const props = { DB_ID: 'db', ORIGINALS_ID: 'folder' },
+    const props = {
+            DB_ID: 'db',
+            ORIGINALS_ID: 'folder',
+            ALLOWED_EMAILS: 'owner@example.com'
+        },
+        auth = { active: 'owner@example.com', effective: 'owner@example.com' },
         rows = [['id', 'at', 'type', 'requestHash', 'payloadJson']],
         files = new Map(),
         cache = new Map(),
@@ -33,13 +38,39 @@ function env() {
         })
     };
     const ctx = vm.createContext({
+        Session: {
+            getActiveUser: () => ({
+                getEmail: () => {
+                    fault('activeEmail');
+                    return auth.active;
+                }
+            }),
+            getEffectiveUser: () => ({ getEmail: () => auth.effective })
+        },
+        HtmlService: {
+            createHtmlOutput: (html) => ({ html }),
+            createTemplateFromFile: (name) => ({
+                evaluate: () => ({
+                    name,
+                    setTitle() {
+                        return this;
+                    },
+                    addMetaTag() {
+                        return this;
+                    }
+                })
+            })
+        },
         PropertiesService: {
             getScriptProperties: () => ({
                 getProperties: () => {
                     metrics.properties++;
                     return { ...props };
                 },
-                getProperty: (k) => props[k] || null,
+                getProperty: (k) => {
+                    if (k === 'ALLOWED_EMAILS') fault('allowlist');
+                    return props[k] || null;
+                },
                 setProperty: (k, v) => {
                     props[k] = v;
                 }
@@ -105,6 +136,6 @@ function env() {
         vm.runInContext(fs.readFileSync(require.resolve('../src/' + f), 'utf8'), ctx, {
             filename: require.resolve('../src/' + f)
         });
-    return { ctx, rows, files, cache, metrics, faults };
+    return { ctx, rows, files, cache, metrics, faults, props, auth };
 }
 module.exports = { env };
