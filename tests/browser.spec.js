@@ -25,3 +25,5 @@ test('access revocation denies saves and downloads @browser', async ({ browser }
     s.accessRevocation(browser));
 test('access revocation ignores late response @browser', async ({ browser }) =>
     s.accessLateResponse(browser));
+test('access recovery confirms committed operation after reload @browser', async ({ browser }) =>
+    s.accessRecovery(browser));

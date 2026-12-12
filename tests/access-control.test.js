@@ -102,15 +102,36 @@ test('ACCESS-04 denied valid requests cannot read or change a populated ledger',
         type: 'import',
         payload: { sources: [source], hash, quantities: ['12'] }
     };
-    ctx.mutate(req);
+    const imported = ctx.mutate(req);
+    assert.equal(imported.lots.length, 1);
+    assert.equal(ctx.getOriginal(hash), source);
+    assert.equal(ctx.getBook().length, 1);
+    ctx.mutate({
+        id: 'r-access-seed-take-00001',
+        type: 'take',
+        payload: {
+            at: new Date().toISOString().slice(0, 19) + 'Z',
+            items: [{ lotId: imported.lots[0].id, qty: '1', status: 'taken' }]
+        }
+    });
+    assert.equal(ctx.getHistory({ offset: 0 }).total, 1);
+    const validUpdate = {
+        id: 'r-access-other-00000002',
+        type: 'manual',
+        payload: { name: '架空薬B', unit: '錠', qty: '10', date: ctx.getData().today }
+    };
     const backup = ctx.exportBackup();
     const state = JSON.stringify([rows, [...files.keys()], [...cache]]);
     const forbidden = () => assert.fail('protected service called by denied user');
-    ctx.LockService.getScriptLock = forbidden;
-    ctx.SpreadsheetApp.openById = forbidden;
-    ctx.DriveApp.getFolderById = forbidden;
-    ctx.DriveApp.getFileById = forbidden;
-    ctx.CacheService.getScriptCache = forbidden;
+    const services = [
+        [ctx.LockService, 'getScriptLock'],
+        [ctx.SpreadsheetApp, 'openById'],
+        [ctx.DriveApp, 'getFolderById'],
+        [ctx.DriveApp, 'getFileById'],
+        [ctx.CacheService, 'getScriptCache']
+    ];
+    const originals = services.map(([service, key]) => service[key]);
+    for (const [service, key] of services) service[key] = forbidden;
     auth.active = 'other@example.com';
     const requests = {
         setup: [],
@@ -119,7 +140,7 @@ test('ACCESS-04 denied valid requests cannot read or change a populated ledger',
         getBook: [],
         getHistory: [{ offset: 0 }],
         previewImport: [[source]],
-        mutate: [{ ...req, id: 'r-access-other-00000002' }],
+        mutate: [validUpdate],
         getOriginal: [hash],
         exportBackup: [],
         rebuildData: [],
@@ -128,6 +149,14 @@ test('ACCESS-04 denied valid requests cannot read or change a populated ledger',
     for (const [name, args] of Object.entries(requests))
         assert.equal(ctx[name](...args), null, name);
     assert.equal(JSON.stringify([rows, [...files.keys()], [...cache]]), state);
+    // The identical request must be valid on the same ledger once permission is restored.
+    services.forEach(([service, key], i) => {
+        service[key] = originals[i];
+    });
+    auth.active = 'owner@example.com';
+    const priorRows = rows.length;
+    assert.equal(ctx.mutate(validUpdate).lots.length, 2);
+    assert.equal(rows.length, priorRows + 1);
 });
 
 test('ACCESS-05 malformed entries reject the whole allowlist', () => {

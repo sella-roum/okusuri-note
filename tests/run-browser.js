@@ -15,7 +15,8 @@ const expected = {
         'stale inventory adjustment',
         'initial load retry',
         'access revocation denies saves and downloads',
-        'access revocation ignores late response'
+        'access revocation ignores late response',
+        'access recovery confirms committed operation after reload'
     ],
     qr: [
         'normal QR images',
