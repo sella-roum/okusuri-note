@@ -155,6 +155,7 @@ function markPending(id, expected, digest = null) {
 }
 function navigate(t) {
     if (accessDenied) return;
+    if (page !== t && !$('status').classList.contains('warn')) status('');
     page = t;
     render();
     window.scrollTo(0, 0);
@@ -183,6 +184,26 @@ function status(s, error = false) {
     const n = $('dialog').open ? $('dialogStatus') : $('status');
     n.textContent = s;
     n.className = error ? 'warn' : '';
+}
+function refreshButton(label, secondary = true) {
+    const control = button(
+        label,
+        async () => {
+            const restoreFocus = document.activeElement === control;
+            const currentPage = page;
+            await run(async () => {
+                acceptData(await api('getData'));
+                bookCache = null;
+                render();
+                status('更新しました');
+            });
+            if (restoreFocus && page === currentPage && document.activeElement === document.body)
+                $('refreshData')?.focus({ preventScroll: true });
+        },
+        secondary
+    );
+    control.id = 'refreshData';
+    return control;
 }
 function nowLocal() {
     const d = new Date(Date.now() + 9 * 3600000);
@@ -696,32 +717,18 @@ function todayPage(p) {
     const recorded = (x) => records.get(x.key + '|' + x.time);
     const pending = slots.filter((x) => !recorded(x)),
         done = slots.length - pending.length;
-    p.append(
-        add(
-            row(),
-            el('p', day, 'muted'),
-            button(
-                '更新',
-                () =>
-                    run(async () => {
-                        acceptData(await api('getData'));
-                        bookCache = null;
-                        render();
-                        status('更新しました');
-                    }),
-                true
-            )
-        ),
-        el('h2', '服薬予定')
-    );
+    p.append(add(row(), el('p', day, 'muted'), refreshButton('更新')), el('h2', '服薬予定'));
     if (!data.lots.length) {
         p.append(
             add(
                 card(),
                 el('h3', 'お薬手帳を始める'),
                 muted('調剤データまたは現在の実在庫を登録してください。'),
-                button('QR / CSV 取り込み', () => navigate('取り込み')),
-                button('薬剤を手動登録', manual, true)
+                add(
+                    el('div', undefined, 'actions'),
+                    button('QR / CSV 取り込み', () => navigate('取り込み')),
+                    button('薬剤を手動登録', manual, true)
+                )
             )
         );
         return;
@@ -937,7 +944,10 @@ function qrText(result) {
 }
 async function decodeFile(file) {
     if (file.size > 15 * 1024 * 1024) throw Error('ファイルは15MB以下にしてください');
-    if (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp|gif|bmp|heic)$/i.test(file.name)) {
+    if (
+        !file.type.startsWith('image/') &&
+        !/\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(file.name)
+    ) {
         const bytes = await file.arrayBuffer();
         try {
             return [new TextDecoder('utf-8', { fatal: true }).decode(bytes)];
@@ -951,7 +961,12 @@ async function decodeFile(file) {
         throw Error(
             'QR画像の読み取り非対応です。同梱デコーダの導入またはCSV・文字列を使用してください。'
         );
-    const image = await createImageBitmap(file);
+    let image;
+    try {
+        image = await createImageBitmap(file);
+    } catch (_) {
+        throw Error('画像を開けませんでした。端末でJPEGまたはPNGに変換し、選び直してください。');
+    }
     try {
         if (image.width * image.height > 30000000)
             throw Error('画像は3000万画素以下にしてください。QR周辺を切り出してください。');
@@ -1093,9 +1108,6 @@ function importPage(p) {
             );
         });
     const paste = field(c, 'QRの内容またはCSVを貼り付け', pasteDraft, 'textarea', false);
-    paste.oninput = () => {
-        pasteDraft = paste.value;
-    };
     c.append(
         button('文字列を追加', () => {
             if (paste.value.trim()) {
@@ -1124,7 +1136,7 @@ function importPage(p) {
                 'warn'
             )
         );
-    if (zxingAvailable())
+    if (qrCollector.hasState())
         c.append(
             button(
                 'QR連結の読み取り状態をリセット',
@@ -1151,30 +1163,38 @@ function importPage(p) {
         );
         c.append(r);
     });
-    c.append(
-        add(
-            el('div', undefined, 'actions'),
-            button('解析・確認', () =>
-                run(async () => {
-                    preview = await api('previewImport', sources);
-                    render();
-                    status('解析完了');
-                })
-            ),
-            button(
-                '全クリア',
-                () => {
-                    sources = [];
-                    preview = null;
-                    pasteDraft = '';
-                    importDraft.clear();
-                    qrCollector.reset();
-                    render();
-                },
-                true
-            )
-        )
+    const analyze = button('解析・確認', () =>
+        run(async () => {
+            preview = await api('previewImport', sources);
+            render();
+            status('解析完了');
+        })
     );
+    analyze.disabled = sources.length === 0;
+    const hasDraft = () =>
+        Boolean(
+            sources.length || pasteDraft || qrCollector.hasState() || preview || importDraft.size
+        );
+    const clear = button(
+        '全クリア',
+        () => {
+            if (!hasDraft() || !window.confirm('入力中の内容と取り込み候補をすべて消去しますか？'))
+                return;
+            sources = [];
+            preview = null;
+            pasteDraft = '';
+            importDraft.clear();
+            qrCollector.reset();
+            render();
+        },
+        true
+    );
+    clear.disabled = !hasDraft();
+    paste.oninput = () => {
+        pasteDraft = paste.value;
+        clear.disabled = !hasDraft();
+    };
+    c.append(add(el('div', undefined, 'actions'), analyze, clear));
     p.append(c);
     if (!preview) return;
     const duplicateCount = preview.documents.filter((d) => d.duplicate).length;
@@ -1339,21 +1359,7 @@ const expandedStock = new Set();
 function stockPage(p) {
     p.append(
         el('h2', '在庫管理'),
-        add(
-            row(),
-            button('薬剤を手動登録', manual),
-            button(
-                '更新',
-                () =>
-                    run(async () => {
-                        acceptData(await api('getData'));
-                        bookCache = null;
-                        render();
-                        status('更新しました');
-                    }),
-                true
-            )
-        )
+        add(row(), button('薬剤を手動登録', manual), refreshButton('更新'))
     );
     const search = field(p, '薬剤名・薬局で検索', searchStock, 'search', false);
     const empty = el('input');
@@ -1848,14 +1854,7 @@ function settingsPage(p) {
         add(
             card(),
             el('h3', 'データ更新'),
-            button('再読み込み', () =>
-                run(async () => {
-                    acceptData(await api('getData'));
-                    bookCache = null;
-                    render();
-                    status('更新しました');
-                })
-            ),
+            refreshButton('再読み込み', false),
             muted('QR読み取り対応：' + qrModeLabel())
         ),
         add(
@@ -1873,20 +1872,23 @@ function settingsPage(p) {
         add(
             card(),
             el('h3', '未確定の保存'),
-            button('保存結果を確認', () => run(recover), true),
-            button(
-                '未確定操作を解除',
-                () => {
-                    if (
-                        window.confirm(
-                            '服薬履歴・在庫を確認しましたか？未確定の操作は再登録前に必ず確認してください。'
-                        )
-                    ) {
-                        markPending(null, pendingId());
-                        status('未確定操作を解除しました');
-                    }
-                },
-                true
+            add(
+                el('div', undefined, 'actions'),
+                button('保存結果を確認', () => run(recover), true),
+                button(
+                    '未確定操作を解除',
+                    () => {
+                        if (
+                            window.confirm(
+                                '服薬履歴・在庫を確認しましたか？未確定の操作は再登録前に必ず確認してください。'
+                            )
+                        ) {
+                            markPending(null, pendingId());
+                            status('未確定操作を解除しました');
+                        }
+                    },
+                    true
+                )
             )
         ),
         restoreCard,

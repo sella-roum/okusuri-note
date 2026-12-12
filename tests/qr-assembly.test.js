@@ -34,12 +34,16 @@ const plain = (x) => JSON.parse(JSON.stringify(x));
 test('QR-SA byte mode metadata, reversed order, UTF-8 and Shift_JIS including split multibyte', () => {
     for (const f of fx) {
         const c = QR.collector();
+        assert.equal(c.hasState(), false);
         const [a, b] = f.parts.map((p) => QR.part(result(p), ZXing));
         assert.equal(c.add(b), null);
         assert.deepEqual(plain(c.pending()), { total: 2, received: 1, missing: [1] });
         assert.equal(c.add(b), null);
         assert.equal(c.add(a), f.text);
         assert.equal(c.pending(), null);
+        assert.equal(c.hasState(), true);
+        c.reset();
+        assert.equal(c.hasState(), false);
     }
 });
 test('QR-SA rejects invalid raw mode, sequence, conflicting parts, mixed groups and parity mismatch', () => {

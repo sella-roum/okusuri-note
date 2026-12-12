@@ -120,7 +120,7 @@ const QRSupport = (() => {
             current.complete = true;
             return joined;
         }
-        return { add, pending, reset };
+        return { add, pending, reset, hasState: () => current !== null };
     }
     return { text, part, collector };
 })();

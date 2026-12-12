@@ -52,6 +52,50 @@ async function smoke(browser) {
         }
     );
 }
+async function safeActions(browser) {
+    const mock = MOCK.replace('lots:[mockLot]', 'lots:[]');
+    await withPage(browser, { viewport: { width: 320, height: 568 } }, async (p) => {
+        await load(p, mock);
+        await show(heading(p, 'お薬手帳を始める'));
+        const gap = async (scope, first, second) => {
+            const a = await button(scope, first).boundingBox();
+            const b = await button(scope, second).boundingBox();
+            assert(a && b);
+            assert(Math.max(b.y - a.y - a.height, b.x - a.x - a.width) >= 7.9);
+        };
+        await gap(p, 'QR / CSV 取り込み', '薬剤を手動登録');
+        await button(p, '設定').click();
+        await gap(p, '保存結果を確認', '未確定操作を解除');
+        const refresh = button(p, '再読み込み');
+        await refresh.focus();
+        await p.keyboard.press('Enter');
+        await show(text(p, '更新しました'));
+        assert(await refresh.evaluate((e) => e === document.activeElement));
+        await button(p, '今日').click();
+        assert.equal(await p.locator('#status').textContent(), '');
+
+        await button(p, 'QR / CSV 取り込み').click();
+        const analyze = button(p, '解析・確認');
+        const clear = button(p, '全クリア');
+        const paste = p.getByRole('textbox', { name: 'QRの内容またはCSVを貼り付け' });
+        assert(await analyze.isDisabled());
+        assert(await clear.isDisabled());
+        assert.equal(await button(p, 'QR連結の読み取り状態をリセット').count(), 0);
+        const sample = '試験用の架空入力';
+        await paste.fill(sample);
+        assert(await clear.isEnabled());
+        assert(await analyze.isDisabled());
+        p.once('dialog', (dialog) => void dialog.dismiss());
+        await clear.click();
+        assert.equal(await paste.inputValue(), sample);
+        await button(p, '文字列を追加').click();
+        assert(await analyze.isEnabled());
+        p.once('dialog', (dialog) => void dialog.accept());
+        await clear.click();
+        assert(await analyze.isDisabled());
+        assert(await clear.isDisabled());
+    });
+}
 async function responsive(browser, width, theme) {
     const mock = MOCK.replace(
         'const google=',
@@ -310,6 +354,16 @@ async function qr(browser, dir = fixture) {
                 name
             );
         if (dir === fixture) {
+            await assert.rejects(
+                p.evaluate(() => decodeFile(new File(['not an image'], 'camera.heif'))),
+                /画像を開けませんでした。端末でJPEGまたはPNGに変換/
+            );
+            await assert.rejects(
+                p.evaluate(() =>
+                    decodeFile(new File(['not an image'], 'broken.jpg', { type: 'image/jpeg' }))
+                ),
+                /画像を開けませんでした。端末でJPEGまたはPNGに変換/
+            );
             const retry = await p.evaluate(async () => {
                 const pixels = new ImageData(1000, 1000);
                 const row = new Uint8ClampedArray(pixels.width * 4).fill(255);
@@ -507,10 +561,19 @@ async function qrImport(browser) {
         await show(heading(p, 'お薬手帳を始める'));
         await button(p, 'QR / CSV 取り込み').click();
         const f = JSON.parse(read('structured-append.json'))[0];
-        await label(p, 'QR画像・CSVファイル').setInputFiles(
-            [...f.parts].reverse().map((x) => path.join(fixture, x.name + '.png'))
-        );
+        const upload = label(p, 'QR画像・CSVファイル');
+        const reset = button(p, 'QR連結の読み取り状態をリセット');
+        assert.equal(await reset.count(), 0);
+        await upload.setInputFiles(path.join(fixture, f.parts[1].name + '.png'));
+        await show(p.locator('#page .warn').filter({ hasText: 'QR連結 1 / 2' }));
+        await show(reset);
+        assert(await button(p, '解析・確認').isDisabled());
+        await upload.setInputFiles(path.join(fixture, f.parts[0].name + '.png'));
         await show(text(p, '読み取り完了：1件'));
+        await show(reset);
+        await reset.click();
+        assert.equal(await reset.count(), 0);
+        await show(text(p, '取り込み候補 1 件'));
         await button(p, '解析・確認').click();
         await label(p, '調剤量・実残数・本人のデータであることを確認した').check();
         await button(p, 'このデータを登録').click();
@@ -687,6 +750,7 @@ async function accessRecovery(browser) {
     });
 }
 module.exports = {
+    safeActions,
     accessRevocation,
     accessLateResponse,
     accessRecovery,

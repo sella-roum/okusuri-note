@@ -1,5 +1,7 @@
 const { test } = require('@playwright/test');
 const s = require('./browser-scenarios');
+test('safe spacing, refresh focus and import controls @browser', async ({ browser }) =>
+    s.safeActions(browser));
 test('UI smoke @browser', async ({ browser }) => s.smoke(browser));
 test('explicit allocation and PRN @browser', async ({ browser }) => s.quality(browser));
 for (const width of [320, 390, 768, 1280])
