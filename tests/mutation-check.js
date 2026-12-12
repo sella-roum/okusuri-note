@@ -18,7 +18,7 @@ for(const [name,from,to,expected] of cases){
   const needle=from.replace(/\s/g,'');const start=compact.indexOf(needle);
   if(start<0||compact.indexOf(needle,start+1)>=0)throw Error('Mutation target changed: '+name);
   fs.writeFileSync(path.join(tmp,'src/Core.js'),source.slice(0,offsets[start])+to+source.slice(offsets[start+needle.length-1]+1));fs.copyFileSync(path.join(root,'tests/core.test.js'),path.join(tmp,'tests/core.test.js'));
-  const r=spawnSync(process.execPath,['--test',path.join(tmp,'tests/core.test.js')],{encoding:'utf8',timeout:15000});
+  const r=spawnSync(process.execPath,['--test','--test-reporter=tap',path.join(tmp,'tests/core.test.js')],{encoding:'utf8',timeout:15000});
   const found=r.stdout.split('\n').some(x=>x.startsWith('not ok')&&x.includes(expected));
   if(r.status!==1||!found)throw Error('Mutation survived or test infrastructure failed: '+name+'\n'+r.stdout+'\n'+r.stderr);
   console.log('PASS detected: '+name);
@@ -40,7 +40,7 @@ for(const [name,from,to,expected] of securityCases){
   fs.writeFileSync(path.join(tmp,'scripts/security-automerge.js'),source.slice(0,offsets[start])+to+source.slice(offsets[start+needle.length-1]+1));
   fs.copyFileSync(path.join(root,'tests/security-policy.test.js'),path.join(tmp,'tests/security-policy.test.js'));
   fs.copyFileSync(path.join(root,'.github/dependabot.yml'),path.join(tmp,'.github/dependabot.yml'));
-  const r=spawnSync(process.execPath,['--test',path.join(tmp,'tests/security-policy.test.js')],{encoding:'utf8',timeout:15000});
+  const r=spawnSync(process.execPath,['--test','--test-reporter=tap',path.join(tmp,'tests/security-policy.test.js')],{encoding:'utf8',timeout:15000});
   if(r.status!==1||!r.stdout.split('\n').some(x=>x.startsWith('not ok')&&x.includes(expected)))throw Error('Mutation survived or test infrastructure failed: '+name+'\n'+r.stdout+'\n'+r.stderr);
   console.log('PASS detected: '+name);
  }finally{fs.rmSync(tmp,{recursive:true,force:true});}
