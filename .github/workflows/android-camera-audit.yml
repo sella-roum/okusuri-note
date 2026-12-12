@@ -1,0 +1,59 @@
+name: Android camera audit (synthetic)
+on:
+    push:
+        branches: [test/android-camera-qr]
+permissions:
+    contents: read
+concurrency:
+    group: synthetic-android-camera-audit
+    cancel-in-progress: true
+jobs:
+    camera:
+        if: github.ref == 'refs/heads/test/android-camera-qr'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 18
+        steps:
+            - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+              with:
+                  node-version-file: .node-version
+            - name: Create read-only mock application build
+              run: |
+                  node scripts/check-runtime.js
+                  npm ci --ignore-scripts --no-audit --no-fund
+                  npm run vendor:qr
+            - name: Install emulator image and enable KVM
+              run: |
+                  set -euo pipefail
+                  test -c /dev/kvm
+                  sudo chmod a+rw /dev/kvm
+                  "${ANDROID_HOME}/emulator/emulator" -accel-check
+                  sdkmanager --install 'system-images;android-30;google_apis_playstore;x86_64'
+                  printf 'no\n' | avdmanager create avd --force --name qa-camera --package 'system-images;android-30;google_apis_playstore;x86_64' --device 'pixel_4'
+            - name: Exercise the Android Chrome file picker and native camera
+              run: |
+                  set -euo pipefail
+                  mkdir -p artifacts/android-camera-audit
+                  adb start-server
+                  "${ANDROID_HOME}/emulator/emulator" -avd qa-camera -accel on -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back "imagefile:${GITHUB_WORKSPACE}/tests/fixtures/qr/utf8.png" > artifacts/android-camera-audit/emulator.log 2>&1 &
+                  emu=$!
+                  trap 'kill "$emu" 2>/dev/null || true' EXIT
+                  timeout 240 adb wait-for-device
+                  for i in {1..80}; do
+                    if [[ "$(timeout 4 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == 1 ]]; then break; fi
+                    if ! kill -0 "$emu" 2>/dev/null; then tail -60 artifacts/android-camera-audit/emulator.log; exit 1; fi
+                    sleep 3
+                  done
+                  test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+                  adb shell pm path com.android.chrome
+                  node tests/android-qr-camera-smoke.cjs
+            - name: Retain only synthetic audit evidence
+              if: always()
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+              with:
+                  name: synthetic-android-camera-audit
+                  path: artifacts/android-camera-audit/
+                  if-no-files-found: ignore
+                  retention-days: 3
