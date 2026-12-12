@@ -1,10 +1,10 @@
 {
-  "name": "okusuri-gas",
-  "image": "mcr.microsoft.com/devcontainers/base:1-bookworm",
-  "features": {
-    "ghcr.io/devcontainers/features/node:1": {
-      "version": "26.15.0"
-    }
-  },
-  "postCreateCommand": "node scripts/install-dev.js && npm run install:browser -- chromium"
+    "name": "okusuri-gas",
+    "image": "mcr.microsoft.com/devcontainers/base:1-bookworm",
+    "features": {
+        "ghcr.io/devcontainers/features/node:1": {
+            "version": "26.15.0"
+        }
+    },
+    "postCreateCommand": "node scripts/install-dev.js && npm run install:browser -- chromium"
 }
