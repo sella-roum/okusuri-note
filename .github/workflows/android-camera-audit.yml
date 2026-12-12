@@ -31,7 +31,7 @@ jobs:
                   sudo chmod a+rw /dev/kvm
                   sdkmanager_bin="$(find "${ANDROID_HOME}/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
                   test -x "$sdkmanager_bin"
-                  +""$sdkmanager_bin" --install emulator platform-tools 'system-images;android-30;google_apis_playstore;x86_64'"+
+                  "$sdkmanager_bin" --install emulator platform-tools 'system-images;android-30;google_apis_playstore;x86_64'
                   "${ANDROID_HOME}/emulator/emulator" -accel-check
                   echo "${ANDROID_HOME}/platform-tools" >> "$GITHUB_PATH"
                   printf 'no\n' | "$(dirname "$sdkmanager_bin")/avdmanager" create avd --force --name qa-camera --package 'system-images;android-30;google_apis_playstore;x86_64' --device 'pixel_4'
