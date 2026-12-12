@@ -111,3 +111,9 @@ QRSupportはZXingのStructured Appendメタデータと単一バイトモード�
 
 ## 複数端末の棚卸し競合
 棚卸し画面の表示時点のJournal revisionをexpectedRevisionとして要求する。LockService内で現在revisionと厳密一致しない場合は追記前に拒否する。既に成功済みの同一操作ID・同一内容は先に冪等判定する。revisionは要求のみに含み、イベントの保存形式や旧バックアップ復元形式は変更しない。他の薬剤の操作であってもrevisionが変われば棚卸しをやり直す保守的な方式。旧クライアントは再読み込みが必要。
+
+## メール許可リスト
+
+本人限定デプロイに加え、全公開サーバー関数の先頭で `ALLOWED_EMAILS` とGoogleの実アクセスユーザーを照合する。拒否時は空HTMLまたはnullを返し、既存台帳へアクセスしない。詳細は [ACCESS_CONTROL.md](ACCESS_CONTROL.md)。
+
+RPCのnullは共通APIで認可拒否として扱い、現在の文書を空白化する。以後のRPCと遅延応答を拒否し、再読込まで復帰しない。既存の未確定操作ID/hashは維持する。通常の通信障害と認可拒否を区別する。

@@ -13,7 +13,10 @@ const expected = {
         ),
         'real Core and Code full flow + fault recovery',
         'stale inventory adjustment',
-        'initial load retry'
+        'initial load retry',
+        'access revocation denies saves and downloads',
+        'access revocation ignores late response',
+        'access recovery confirms committed operation after reload'
     ],
     qr: [
         'normal QR images',

@@ -143,3 +143,49 @@ for (const [name, from, to, expected] of securityCases) {
         fs.rmSync(tmp, { recursive: true, force: true });
     }
 }
+
+const accessCases = [
+    [
+        'read without access check',
+        'function getData() {\n    if (!allowedEmail_()) return null;',
+        'function getData() {',
+        'ACCESS-04'
+    ],
+    [
+        'write without access check',
+        'function mutate(req) {\n    if (!allowedEmail_()) return null;',
+        'function mutate(req) {',
+        'ACCESS-04'
+    ],
+    [
+        'unknown identity falls back to owner',
+        'const active = normalizeEmail_(Session.getActiveUser().getEmail());',
+        'const active = normalizeEmail_(Session.getActiveUser().getEmail() || Session.getEffectiveUser().getEmail());',
+        'ACCESS-03'
+    ]
+];
+for (const [name, from, to, expected] of accessCases) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'okusuri-access-mutation-'));
+    try {
+        for (const dir of ['src', 'tests']) fs.mkdirSync(path.join(tmp, dir));
+        for (const file of ['src/Core.js', 'tests/gas-mock.js', 'tests/access-control.test.js'])
+            fs.copyFileSync(path.join(root, file), path.join(tmp, file));
+        const source = fs.readFileSync(path.join(root, 'src/Code.js'), 'utf8');
+        if (!source.includes(from) || source.indexOf(from) !== source.lastIndexOf(from))
+            throw Error('Mutation target changed: ' + name);
+        fs.writeFileSync(path.join(tmp, 'src/Code.js'), source.replace(from, to));
+        const r = spawnSync(
+            process.execPath,
+            ['--test', '--test-reporter=tap', path.join(tmp, 'tests/access-control.test.js')],
+            { encoding: 'utf8', timeout: 15000 }
+        );
+        if (
+            r.status !== 1 ||
+            !r.stdout.split('\n').some((x) => x.startsWith('not ok') && x.includes(expected))
+        )
+            throw Error('Mutation survived or infrastructure failed: ' + name + '\n' + r.stdout);
+        console.log('PASS detected: ' + name);
+    } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+}

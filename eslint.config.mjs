@@ -35,7 +35,7 @@ export default [
         files: ['src/Code.js'],
         languageOptions: {
             globals: readOnly(
-                'Core HtmlService LockService PropertiesService DriveApp SpreadsheetApp Utilities CacheService MimeType'
+                'Core HtmlService LockService PropertiesService DriveApp SpreadsheetApp Utilities CacheService MimeType Session'
             )
         }
     },

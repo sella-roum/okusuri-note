@@ -2,8 +2,8 @@
 // Local test-only bridge: real application Core and Code with in-memory GAS doubles.
 const { env } = require('./gas-mock');
 const crypto = require('node:crypto');
-function createBackend(empty = false) {
-    const { ctx, rows } = env();
+function createBackend(empty = false, access = null) {
+    const { ctx, rows, props } = env();
     const op = (type, payload) => ctx.mutate({ id: 'r-' + crypto.randomUUID(), type, payload });
     const day = ctx.getData().today;
     if (!empty) {
@@ -39,6 +39,7 @@ function createBackend(empty = false) {
     return (name, args) => {
         try {
             if (!allowed.has(name)) throw Error('unexpected method');
+            if (access) props.ALLOWED_EMAILS = access.allowedEmails;
             const result = ctx[name](...args);
             return JSON.parse(JSON.stringify({ result, rows: rows.length }));
         } catch (e) {

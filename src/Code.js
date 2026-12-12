@@ -1,5 +1,44 @@
 /** GAS entrypoints. Deploy as owner, access only yourself. */
+function normalizeEmail_(value) {
+    if (typeof value !== 'string') return '';
+    const email = value.trim().toLowerCase();
+    const [local, domain, extra] = email.split('@');
+    if (!local || !domain || extra !== undefined || email.length > 254 || local.length > 64)
+        return '';
+    if (!/^[a-z0-9_%+-]+(?:\.[a-z0-9_%+-]+)*$/.test(local)) return '';
+    const labels = domain.split('.');
+    if (labels.length < 2) return '';
+    return labels.every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+        ? email
+        : '';
+}
+
+/** Check the Google-authenticated caller, never a client argument or effective user. */
+function allowedEmail_() {
+    try {
+        const active = normalizeEmail_(Session.getActiveUser().getEmail());
+        if (!active) return '';
+        const raw = PropertiesService.getScriptProperties().getProperty('ALLOWED_EMAILS');
+        if (typeof raw !== 'string' || !raw.trim()) return '';
+        const entries = raw.split(',').map(normalizeEmail_);
+        if (entries.some((email) => !email)) return '';
+        return entries.includes(active) ? active : '';
+    } catch (_) {
+        // Identity or configuration failure is always a denial.
+        return '';
+    }
+}
+
+function canSetup_() {
+    try {
+        const active = allowedEmail_();
+        return !!active && active === normalizeEmail_(Session.getEffectiveUser().getEmail());
+    } catch (_) {
+        return false;
+    }
+}
 function doGet() {
+    if (!allowedEmail_()) return HtmlService.createHtmlOutput('');
     return HtmlService.createTemplateFromFile('Index')
         .evaluate()
         .setTitle('お薬手帳')
@@ -10,6 +49,7 @@ function include_(name) {
 }
 /** Run once in the GAS editor. Creates private storage in My Drive. */
 function setup() {
+    if (!canSetup_()) return null;
     const lock = LockService.getScriptLock();
     lock.waitLock(30000);
     try {
@@ -242,12 +282,14 @@ function view_(s, revision) {
     };
 }
 function getData() {
+    if (!allowedEmail_()) return null;
     return locked_(() => {
         const x = load_();
         return view_(x.state, x.revision);
     });
 }
 function operationStatus(id, request) {
+    if (!allowedEmail_()) return null;
     return locked_(() => {
         const x = load_(),
             saved = x.state.requests[id];
@@ -268,6 +310,7 @@ function operationStatus(id, request) {
     });
 }
 function getBook() {
+    if (!allowedEmail_()) return null;
     return locked_(() =>
         Object.values(load_().state.imports)
             .filter((x) => !x.cancelled)
@@ -275,6 +318,7 @@ function getBook() {
     );
 }
 function getHistory(query) {
+    if (!allowedEmail_()) return null;
     return locked_(() => {
         const x = load_(),
             s = x.state,
@@ -304,6 +348,7 @@ function prepare_(sources) {
     };
 }
 function previewImport(sources) {
+    if (!allowedEmail_()) return null;
     if (!Array.isArray(sources) || !sources.length || sources.length > 100)
         throw new Error('1〜100件を選択してください');
     const groups = new Map(),
@@ -360,6 +405,7 @@ function append_(
 }
 /** Every write is serialized and idempotent. A single row is the logical commit. */
 function mutate(req) {
+    if (!allowedEmail_()) return null;
     if (!req || !/^r-[a-zA-Z0-9-]{16,80}$/.test(req.id) || typeof req.type !== 'string')
         throw new Error('操作ID不正');
     const p = req.payload || {};
@@ -494,6 +540,7 @@ function validateOriginal_(o, hash) {
     return o;
 }
 function getOriginal(hash) {
+    if (!allowedEmail_()) return null;
     return locked_(() => {
         const s = load_().state;
         const d = s.imports[hash];
@@ -518,6 +565,7 @@ function checkBackupSize_(raw, events) {
         );
 }
 function exportBackup() {
+    if (!allowedEmail_()) return null;
     return locked_(() => {
         const events = read_();
         checkBackupSize_('', events);
@@ -550,6 +598,7 @@ function exportBackup() {
 }
 /** Rebuild derived state from Journal; no event changes. */
 function rebuildData() {
+    if (!allowedEmail_()) return null;
     return locked_(() => {
         const sh = journal_(),
             revision = sh.getLastRow(),
@@ -626,6 +675,7 @@ function validateBackup_(b) {
 }
 /** Restore only into an empty Journal. Never overwrite an existing database. */
 function restoreBackup(raw, confirmation) {
+    if (!allowedEmail_()) return null;
     if (confirmation !== '空の台帳に復元') throw new Error('確認文字列が必要です');
     checkBackupSize_(raw);
     const b = JSON.parse(raw);
