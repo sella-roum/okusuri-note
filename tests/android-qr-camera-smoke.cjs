@@ -192,6 +192,7 @@ async function shoot(page) {
             await sleep(750);
             continue;
         }
+        if (/Take (photo|picture)|shutter|capture_button/i.test(xml)) capture('03-before-shutter');
         if (tapMatching(xml, /Take (photo|picture)|shutter|capture_button/i)) {
             shutter = true;
             break;
@@ -233,7 +234,10 @@ async function run() {
                 'change',
                 (e) => {
                     const f = e.target.files?.[0];
-                    if (f) window.auditFile = { name: f.name, bytes: f.size, type: f.type };
+                    if (f) {
+                        window.auditPhoto = f;
+                        window.auditFile = { name: f.name, bytes: f.size, type: f.type };
+                    }
                 },
                 true
             );
@@ -251,6 +255,19 @@ async function run() {
         }
         await shoot(p);
         summary.photo = await p.evaluate(() => window.auditFile);
+        const actualPhoto = await p.evaluate(
+            () =>
+                new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result).split(',')[1]);
+                    reader.onerror = () => reject(reader.error);
+                    reader.readAsDataURL(window.auditPhoto);
+                })
+        );
+        fs.writeFileSync(
+            path.join(logDir, 'synthetic-camera-capture.jpg'),
+            Buffer.from(actualPhoto, 'base64')
+        );
         console.log('Android camera returned:', JSON.stringify(summary.photo));
         await p
             .locator('#status')
@@ -259,11 +276,31 @@ async function run() {
         summary.importStatus = await p.locator('#status').textContent();
         console.log('Android app result:', summary.importStatus);
         capture('04-result');
+        if (summary.importStatus === '読み取り完了：1件') {
+            await p.getByRole('button', { name: '解析・確認', exact: true }).click();
+            await p.getByText('解析完了', { exact: true }).waitFor({ timeout: 15000 });
+            summary.previewReached = true;
+            capture('05-preview');
+        } else {
+            // Same Android Chrome and decoder; only the input changes to the original synthetic file.
+            await p.locator('input[type=file]').setInputFiles({
+                name: 'synthetic-control.png',
+                mimeType: 'image/png',
+                buffer: fs.readFileSync('tests/fixtures/qr/utf8.png')
+            });
+            await p
+                .locator('#status')
+                .filter({
+                    hasText:
+                        /読み取り完了|synthetic-control\.png: .*QR|synthetic-control\.png: .*画像を開け/
+                })
+                .waitFor({ timeout: 25000 });
+            summary.originalFileControlStatus = await p.locator('#status').textContent();
+            console.log('Original synthetic file control:', summary.originalFileControlStatus);
+            capture('05-original-file-control');
+        }
         assert.equal(summary.importStatus, '読み取り完了：1件');
-        await p.getByRole('button', { name: '解析・確認', exact: true }).click();
-        await p.getByText('解析完了', { exact: true }).waitFor();
-        summary.previewReached = true;
-        capture('05-preview');
+        assert(summary.previewReached);
         assert(
             summary.originalPickerOpenedCamera,
             'QR decoding worked only through the image-only camera variant; original picker did not expose a camera'
