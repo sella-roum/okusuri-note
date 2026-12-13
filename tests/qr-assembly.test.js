@@ -31,15 +31,29 @@ const result = (p, raw = p.raw) => ({
     getText: () => 'synthetic decoder text'
 });
 const plain = (x) => JSON.parse(JSON.stringify(x));
+test('QR-SA invalid text does not leave a full group stuck with no missing part', () => {
+    const c = QR.collector();
+    const group = { total: 2, parity: 0x81 ^ 0x30 };
+    c.add({ ...group, index: 0, bytes: [0x81] });
+    assert.throws(() => c.add({ ...group, index: 1, bytes: [0x30] }), /文字コード/);
+    assert.equal(c.hasState(), false);
+    assert.equal(c.pending(), null);
+    for (const p of fx[0].parts) c.add(QR.part(result(p), ZXing));
+    assert.equal(c.pending(), null);
+});
 test('QR-SA byte mode metadata, reversed order, UTF-8 and Shift_JIS including split multibyte', () => {
     for (const f of fx) {
         const c = QR.collector();
+        assert.equal(c.hasState(), false);
         const [a, b] = f.parts.map((p) => QR.part(result(p), ZXing));
         assert.equal(c.add(b), null);
         assert.deepEqual(plain(c.pending()), { total: 2, received: 1, missing: [1] });
         assert.equal(c.add(b), null);
         assert.equal(c.add(a), f.text);
         assert.equal(c.pending(), null);
+        assert.equal(c.hasState(), true);
+        c.reset();
+        assert.equal(c.hasState(), false);
     }
 });
 test('QR-SA rejects invalid raw mode, sequence, conflicting parts, mixed groups and parity mismatch', () => {

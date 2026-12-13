@@ -52,6 +52,60 @@ async function smoke(browser) {
         }
     );
 }
+async function safeActions(browser) {
+    const mock = MOCK.replace('lots:[mockLot]', 'lots:[]');
+    await withPage(browser, { viewport: { width: 320, height: 568 } }, async (p) => {
+        await load(p, mock);
+        await show(heading(p, 'お薬手帳を始める'));
+        const gap = async (scope, first, second) => {
+            const a = await button(scope, first).boundingBox();
+            const b = await button(scope, second).boundingBox();
+            assert(a && b);
+            assert(Math.max(b.y - a.y - a.height, b.x - a.x - a.width) >= 7.9);
+        };
+        await gap(p, 'QR / CSV 取り込み', '薬剤を手動登録');
+        await button(p, '設定').click();
+        await gap(p, '保存結果を確認', '未確定操作を解除');
+        const refresh = button(p, '再読み込み');
+        await refresh.focus();
+        await p.keyboard.press('Enter');
+        await show(text(p, '更新しました'));
+        assert(await refresh.evaluate((e) => e === document.activeElement));
+        await button(p, '今日').click();
+        assert.equal(await p.locator('#status').textContent(), '');
+
+        await button(p, 'QR / CSV 取り込み').click();
+        const analyze = button(p, '解析・確認');
+        const clear = button(p, '全クリア');
+        const paste = p.getByRole('textbox', { name: 'QRの内容またはCSVを貼り付け' });
+        assert(await analyze.isDisabled());
+        assert(await clear.isDisabled());
+        assert.equal(await button(p, 'QR連結の読み取り状態をリセット').count(), 0);
+        const sample = '試験用の架空入力';
+        await paste.fill('x'.repeat(200001));
+        await button(p, '文字列を追加').click();
+        assert(await analyze.isDisabled());
+        assert.match(await p.locator('#status').textContent(), /20万文字/);
+        await paste.fill('x'.repeat(200000));
+        await button(p, '文字列を追加').click();
+        assert(await analyze.isEnabled());
+        p.once('dialog', (dialog) => void dialog.accept());
+        await clear.click();
+        assert.equal(await p.locator('#status').textContent(), '');
+        await paste.fill(sample);
+        assert(await clear.isEnabled());
+        assert(await analyze.isDisabled());
+        p.once('dialog', (dialog) => void dialog.dismiss());
+        await clear.click();
+        assert.equal(await paste.inputValue(), sample);
+        await button(p, '文字列を追加').click();
+        assert(await analyze.isEnabled());
+        p.once('dialog', (dialog) => void dialog.accept());
+        await clear.click();
+        assert(await analyze.isDisabled());
+        assert(await clear.isDisabled());
+    });
+}
 async function responsive(browser, width, theme) {
     const mock = MOCK.replace(
         'const google=',
@@ -310,6 +364,16 @@ async function qr(browser, dir = fixture) {
                 name
             );
         if (dir === fixture) {
+            await assert.rejects(
+                p.evaluate(() => decodeFile(new File(['not an image'], 'camera.heif'))),
+                /画像を開けませんでした。端末でJPEGまたはPNGに変換/
+            );
+            await assert.rejects(
+                p.evaluate(() =>
+                    decodeFile(new File(['not an image'], 'broken.jpg', { type: 'image/jpeg' }))
+                ),
+                /画像を開けませんでした。端末でJPEGまたはPNGに変換/
+            );
             const retry = await p.evaluate(async () => {
                 const pixels = new ImageData(1000, 1000);
                 const row = new Uint8ClampedArray(pixels.width * 4).fill(255);
@@ -507,12 +571,112 @@ async function qrImport(browser) {
         await show(heading(p, 'お薬手帳を始める'));
         await button(p, 'QR / CSV 取り込み').click();
         const f = JSON.parse(read('structured-append.json'))[0];
-        await label(p, 'QR画像・CSVファイル').setInputFiles(
-            [...f.parts].reverse().map((x) => path.join(fixture, x.name + '.png'))
+        const shoot = async (name, file) => {
+            const trigger = button(p, name);
+            const [picker] = await Promise.all([
+                p.waitForEvent('filechooser'),
+                trigger.press('Enter')
+            ]);
+            const input = picker.element();
+            assert.equal(await input.getAttribute('accept'), 'image/*');
+            assert.equal(await input.getAttribute('capture'), 'environment');
+            assert.equal(picker.isMultiple(), false);
+            await picker.setFiles(file);
+            await p.locator('body[aria-busy="false"]').waitFor();
+        };
+        const reset = button(p, 'QR連結の読み取り状態をリセット');
+        const next = button(p, '次を撮る');
+        const first = path.join(fixture, f.parts[1].name + '.png');
+        assert.equal(await reset.count(), 0);
+        await shoot('QRを撮る', first);
+        const pending = p.locator('#page .warn').filter({ hasText: 'QR連結 1 / 2' });
+        await show(pending);
+        assert.match(await p.locator('#status').textContent(), /QR連結 1 \/ 2/);
+        await show(reset);
+        assert(await next.evaluate((el) => document.activeElement === el));
+        assert(await button(p, '解析・確認').isDisabled());
+        await shoot('次を撮る', first);
+        await show(pending);
+        await p.setViewportSize({ width: 320, height: 568 });
+        const unreadable = 'IMG_20261212_165412345678901234567890_PORTRAIT.jpg';
+        await shoot('次を撮る', {
+            name: unreadable,
+            mimeType: 'image/jpeg',
+            buffer: Buffer.from('not an image')
+        });
+        await show(p.locator('#status.warn').filter({ hasText: unreadable }));
+        assert(
+            await next.evaluate((el) => {
+                const r = el.getBoundingClientRect();
+                return (
+                    document.activeElement === el &&
+                    r.top >= 0 &&
+                    r.bottom <= document.querySelector('nav').getBoundingClientRect().top &&
+                    el.contains(document.elementFromPoint(r.left + r.width / 2, r.bottom - 2))
+                );
+            }),
+            'The retry button must remain fully tappable above the navigation bar'
         );
+        await p.setViewportSize({ width: 390, height: 844 });
+        await show(pending);
+        const input = label(p, 'QR画像・CSVファイル');
+        await input.setInputFiles(
+            Array.from({ length: 100 }, (_, i) => ({
+                name: i + '.txt',
+                mimeType: 'text/plain',
+                buffer: Buffer.from('sample' + i)
+            }))
+        );
+        await show(text(p, '取り込み候補 100 件'));
+        await shoot('次を撮る', path.join(fixture, f.parts[0].name + '.png'));
+        assert.match(await p.locator('#status').textContent(), /100件/);
+        assert.equal(await pending.count(), 1);
+        await button(p, '除外').first().click();
+        await shoot('次を撮る', path.join(fixture, 'multiple.png'));
+        assert.equal(await text(p, '取り込み候補 99 件').count(), 1);
+        assert.match(await p.locator('#status').textContent(), /100件/);
+        await shoot('次を撮る', path.join(fixture, f.parts[0].name + '.png'));
+        assert.equal(await text(p, '取り込み候補 100 件').count(), 1);
+        assert.equal(await pending.count(), 0);
+        p.once('dialog', (dialog) => void dialog.accept());
+        await button(p, '全クリア').click();
+        await shoot('QRを撮る', first);
+        await shoot('次を撮る', path.join(fixture, f.parts[0].name + '.png'));
         await show(text(p, '読み取り完了：1件'));
+        const confirmed = label(p, '調剤量・実残数・本人のデータであることを確認した');
         await button(p, '解析・確認').click();
-        await label(p, '調剤量・実残数・本人のデータであることを確認した').check();
+        await confirmed.check();
+        await shoot('次を撮る', path.join(fixture, 'utf8.png'));
+        assert.equal(await confirmed.count(), 1);
+        assert(await confirmed.isChecked());
+        await shoot('次を撮る', {
+            name: 'failed.jpg',
+            mimeType: 'image/jpeg',
+            buffer: Buffer.from('unreadable')
+        });
+        assert.equal(await confirmed.count(), 1);
+        assert(await confirmed.isChecked());
+        await button(p, '除外').click();
+        await show(text(p, '取り込み候補 0 件'));
+        await shoot('QRを撮る', first);
+        assert.equal(await pending.count(), 1, 'Excluded QR must be scannable again');
+        await shoot('次を撮る', path.join(fixture, f.parts[0].name + '.png'));
+        await show(text(p, '取り込み候補 1 件'));
+        await shoot('次を撮る', path.join(fixture, 'utf8.png'));
+        await show(text(p, '読み取り完了：1件'));
+        await shoot('次を撮る', path.join(fixture, 'second.png'));
+        await show(text(p, '読み取り完了：2件'));
+        await shoot('次を撮る', []);
+        await show(text(p, '取り込み候補 2 件'));
+        await button(p, '除外').nth(1).click();
+        await show(reset);
+        await reset.click();
+        assert.equal(await reset.count(), 0);
+        await show(text(p, '取り込み候補 1 件'));
+        await button(p, '解析・確認').click();
+        await show(confirmed);
+        assert.equal(await confirmed.isChecked(), false);
+        await confirmed.check();
         await button(p, 'このデータを登録').click();
         await show(button(p, '架空錠A 5mg の服薬予定を設定'));
         const lots = rpc('getData', []).result.lots;
@@ -687,6 +851,7 @@ async function accessRecovery(browser) {
     });
 }
 module.exports = {
+    safeActions,
     accessRevocation,
     accessLateResponse,
     accessRecovery,

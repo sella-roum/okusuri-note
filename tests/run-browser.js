@@ -7,6 +7,7 @@ const root = path.resolve(__dirname, '..');
 const expected = {
     browser: [
         'UI smoke',
+        'safe spacing, refresh focus and import controls',
         'explicit allocation and PRN',
         ...[320, 390, 768, 1280].flatMap((w) =>
             ['light', 'dark'].map((t) => `responsive ${w} ${t}`)
