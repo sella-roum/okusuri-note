@@ -63,13 +63,19 @@ const QRSupport = (() => {
         if (!valid) throw Error('QR連結のバイトデータを検証できません');
         return { index, total, parity, bytes };
     }
-    function collector() {
-        let current = null;
+    function collector(current = null) {
         function reset() {
             current = null;
         }
+        // Stored byte arrays are copied on insertion and never mutated.
+        function fork() {
+            return collector(current && { ...current, parts: new Map(current.parts) });
+        }
+        function exclude(source) {
+            if (current?.completedText === source) reset();
+        }
         function pending() {
-            if (!current || current.complete) return null;
+            if (!current || current.completedText) return null;
             return {
                 total: current.total,
                 received: current.parts.size,
@@ -96,11 +102,21 @@ const QRSupport = (() => {
             )
                 throw Error('QR連結情報が不正です');
             if (!current)
-                current = { total: p.total, parity: p.parity, parts: new Map(), complete: false };
+                current = {
+                    total: p.total,
+                    parity: p.parity,
+                    parts: new Map(),
+                    completedText: null
+                };
             if (p.total !== current.total || p.parity !== current.parity) {
-                if (!current.complete)
+                if (!current.completedText)
                     throw Error('異なるQR連結グループです。1組ずつ読み取ってください');
-                current = { total: p.total, parity: p.parity, parts: new Map(), complete: false };
+                current = {
+                    total: p.total,
+                    parity: p.parity,
+                    parts: new Map(),
+                    completedText: null
+                };
             }
             if (current.parts.has(p.index)) {
                 if (JSON.stringify(current.parts.get(p.index)) !== JSON.stringify(p.bytes))
@@ -116,11 +132,16 @@ const QRSupport = (() => {
                 reset();
                 throw Error('QR連結のパリティが一致しません');
             }
-            const joined = text(bytes);
-            current.complete = true;
-            return joined;
+            try {
+                current.completedText = text(bytes);
+                if (!current.completedText) throw Error('QR連結の内容が空です');
+                return current.completedText;
+            } catch (error) {
+                reset();
+                throw error;
+            }
         }
-        return { add, pending, reset, hasState: () => current !== null };
+        return { add, pending, reset, fork, exclude, hasState: () => current !== null };
     }
     return { text, part, collector };
 })();

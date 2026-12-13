@@ -301,6 +301,11 @@ body[aria-busy='true'] #status:empty:after {
     content: '処理中…';
     color: var(--sub);
 }
+@media (width < 800px) {
+    #importCamera {
+        scroll-margin-block: 8px calc(var(--nav-height) + 8px + env(safe-area-inset-bottom));
+    }
+}
 @media (min-width: 800px) {
     header {
         height: 58px;

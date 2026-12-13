@@ -844,7 +844,7 @@ function jstTime(at, day) {
     return iso.slice(0, 10) === day ? iso.slice(11, 16) : iso.slice(0, 16).replace('T', ' ');
 }
 let detectorPromise;
-const qrCollector = QRSupport.collector();
+let qrCollector = QRSupport.collector();
 const zxingAvailable = () =>
     typeof window.ZXing?.QRCodeReader === 'function' &&
     typeof window.ZXing?.RGBLuminanceSource === 'function';
@@ -857,7 +857,7 @@ function qrModeLabel() {
             ? 'ブラウザAPI（QR連結の検証不可）'
             : '画像非対応（CSV・文字列を使用）';
 }
-async function zxingRead(reader, pixels) {
+async function zxingRead(reader, pixels, collector = qrCollector) {
     const z = window.ZXing;
     let { width, height } = pixels;
     let grey = new Uint8ClampedArray(width * height);
@@ -916,7 +916,7 @@ async function zxingRead(reader, pixels) {
         ].map(([a, b]) => ({ x: tl.x + a * u.x + b * v.x, y: tl.y + a * u.y + b * v.y }));
     }
     requireAccess();
-    return { value: qrCollector.add(QRSupport.part(r, z)), corners };
+    return { value: collector.add(QRSupport.part(r, z)), corners };
 }
 async function getDetector() {
     if (!detectorPromise)
@@ -942,7 +942,7 @@ function qrText(result) {
         } catch (_) {}
     return result.data;
 }
-async function decodeFile(file) {
+async function decodeFile(file, collector = qrCollector) {
     if (file.size > 15 * 1024 * 1024) throw Error('ファイルは15MB以下にしてください');
     if (
         !file.type.startsWith('image/') &&
@@ -1025,7 +1025,7 @@ async function decodeFile(file) {
                 for (let n = 0; n < 12; n++) {
                     const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
                     let hit;
-                    if (zxing) hit = await zxingRead(reader, pixels);
+                    if (zxing) hit = await zxingRead(reader, pixels, collector);
                     else {
                         const r = window.jsQR(pixels.data, pixels.width, pixels.height, {
                             inversionAttempts: 'attemptBoth'
@@ -1067,6 +1067,27 @@ async function decodeFile(file) {
         image.close();
     }
 }
+function invalidateImportPreview() {
+    preview = null;
+    for (const draft of importDraft.values()) draft.confirmed = false;
+}
+function acceptImport(values, collector = qrCollector) {
+    requireAccess();
+    const added = values.filter((value) => !sources.includes(value));
+    if (added.some((value) => value.length > 200000))
+        throw Error('1データ20万文字まで取り込めます');
+    if (sources.length + added.length > 100) throw Error('一度に100件まで取り込めます');
+    if (
+        added.length ||
+        JSON.stringify(qrCollector.pending()) !== JSON.stringify(collector.pending())
+    )
+        invalidateImportPreview();
+    sources.push(...added);
+    qrCollector = collector;
+}
+function importProgress(sa) {
+    return 'QR連結 ' + sa.received + ' / ' + sa.total + '、不足：' + sa.missing.join(', ');
+}
 function importPage(p) {
     p.append(
         el('h2', 'QR / CSV 取り込み'),
@@ -1105,27 +1126,30 @@ function importPage(p) {
             for (const [i, file] of files.entries()) {
                 status('読み取り中 ' + (i + 1) + ' / ' + files.length + '：' + file.name);
                 try {
-                    for (const source of await decodeFile(file)) {
-                        requireAccess();
-                        if (!sources.includes(source)) {
-                            if (sources.length >= 100) throw Error('一度に100件まで取り込めます');
-                            sources.push(source);
-                        }
-                    }
+                    // Commit a whole photo only after all decoded values fit the batch.
+                    const staged = qrCollector.fork();
+                    acceptImport(await decodeFile(file, staged), staged);
                 } catch (e) {
                     requireAccess();
                     errors.push(file.name + ': ' + e.message);
                 }
             }
-            preview = null;
             render();
+            const progress = qrCollector.pending();
             status(
-                errors.length ? errors.join('\n') : '読み取り完了：' + sources.length + '件',
+                errors.length
+                    ? errors.join('\n')
+                    : progress
+                      ? importProgress(progress)
+                      : '読み取り完了：' + sources.length + '件',
                 !!errors.length
             );
         });
-        if (restoreFocus && document.activeElement === document.body)
-            $('importCamera')?.focus({ preventScroll: true });
+        if (restoreFocus && document.activeElement === document.body) {
+            const next = $('importCamera');
+            next?.focus({ preventScroll: true });
+            next?.scrollIntoView({ block: 'nearest' });
+        }
     };
     f.onchange = () => readSelection(f);
     camera.onchange = () => readSelection(camera);
@@ -1137,33 +1161,29 @@ function importPage(p) {
                     status('追加済みのデータです');
                     return;
                 }
-                if (sources.length >= 100) {
-                    status('一度に100件まで取り込めます', true);
+                try {
+                    acceptImport([paste.value]);
+                } catch (error) {
+                    status(error.message, true);
                     return;
                 }
-                sources.push(paste.value);
                 pasteDraft = '';
-                preview = null;
+                status('');
                 render();
             }
         })
     );
     c.append(muted('取り込み候補 ' + sources.length + ' 件'));
     const sa = qrCollector.pending();
-    if (sa)
-        c.append(
-            el(
-                'p',
-                'QR連結 ' + sa.received + ' / ' + sa.total + '、不足：' + sa.missing.join(', '),
-                'warn'
-            )
-        );
+    if (sa) c.append(el('p', importProgress(sa), 'warn'));
     if (qrCollector.hasState())
         c.append(
             button(
                 'QR連結の読み取り状態をリセット',
                 () => {
+                    if (qrCollector.pending()) invalidateImportPreview();
                     qrCollector.reset();
+                    status('');
                     render();
                 },
                 true
@@ -1176,8 +1196,10 @@ function importPage(p) {
             button(
                 '除外',
                 () => {
+                    qrCollector.exclude(sources[i]);
                     sources.splice(i, 1);
-                    preview = null;
+                    invalidateImportPreview();
+                    status('');
                     render();
                 },
                 true
@@ -1207,6 +1229,7 @@ function importPage(p) {
             pasteDraft = '';
             importDraft.clear();
             qrCollector.reset();
+            status('');
             render();
         },
         true
