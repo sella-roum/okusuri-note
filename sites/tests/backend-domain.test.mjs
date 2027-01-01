@@ -57,6 +57,31 @@ test('JAHIS 911 missing part, bad hash and negative quantity do not write',async
         await assert.rejects(a.call('mutate',request('import',p)),/\[REJECTED\]/);
     assert.equal(a.events.length,0);assert.equal(a.originals.size,0);
 });
+test('manual request cannot overwrite an import-derived lot ID; replay and backup preserved', async()=>{
+    const a=env(), d=(await a.call('previewImport',[source])).documents[0];
+    const r=request('import',{sources:[source],hash:d.hash,quantities:['12']});
+    const before=await a.call('mutate',r);
+    assert.equal(before.lots[0].balance,1200000);
+    const backup=await a.call('exportBackup');
+    await assert.rejects(a.call('mutate',{...manual({name:'架空薬B',qty:'1'}),id:before.lots[0].id}),/\[REJECTED\].*薬剤IDが重複しています/);
+    assert.deepEqual(await a.call('getData'),before);
+    assert.deepEqual(await a.call('mutate',r),before);
+    assert.equal(a.events.length,1);assert.equal(a.originals.size,1);
+    assert.equal(await a.call('exportBackup'),backup);
+    assert.deepEqual((await env().call('restoreBackup',backup,'空の台帳に復元')).lots,before.lots);
+});
+test('import-derived lot ID cannot overwrite a manual lot; original and journal untouched', async()=>{
+    const a=env(), d=(await a.call('previewImport',[source])).documents[0];
+    const r=request('import',{sources:[source],hash:d.hash,quantities:['12']});
+    const m={...manual({name:'架空薬B',qty:'7'}),id:r.id+'-0'};
+    const before=await a.call('mutate',m), backup=await a.call('exportBackup');
+    await assert.rejects(a.call('mutate',r),/\[REJECTED\].*薬剤IDが重複しています/);
+    assert.deepEqual(await a.call('getData'),before);
+    assert.deepEqual(await a.call('mutate',m),before);
+    assert.equal(a.events.length,1);assert.equal(a.originals.size,0);
+    assert.equal(await a.call('exportBackup'),backup);
+    assert.deepEqual((await env().call('restoreBackup',backup,'空の台帳に復元')).lots,before.lots);
+});
 test('manual/take/partial undo, original format, exact balances restored',async()=>{
     const a=env(), id=(await a.call('mutate',manual())).lots[0].id;
     const r=request('take',{at:'2020-01-01T00:00:00Z',items:[{lotId:id,status:'taken',qty:'1'},{lotId:id,status:'taken',qty:'2'}]});
@@ -112,6 +137,61 @@ test('stale adjustment rejected; count baseline blocks pre-count usage; idempote
     await a.call('mutate',adj); assert.equal(a.events.length,3);
     await assert.rejects(a.call('mutate',request('take',{at:'2026-12-31T14:59:59Z',items:[{lotId:id,status:'taken',qty:'1'}]})),/基準日時/);
     assert.equal((await a.call('mutate',request('take',{at:count,items:[{lotId:id,status:'taken',qty:'2'}]}))).lots[0].balance,600000);
+});
+test('stale schedule cannot stop an unseen replacement; current revision and replay succeed',async()=>{
+    const a=env(), first=(await a.call('mutate',manual())).lots[0].id;
+    const secondReq=manual();await a.call('mutate',secondReq);
+    const sc=(lotId,time,extra={})=>request('schedule',{lotId,schedule:{mode:'daily',start:'2027-01-01',slots:[{time,qty:'1'}]},...extra});
+    // Older client uses no expectedRevision.
+    await a.call('mutate',sc(first,'08:00'));
+    const staleRev=(await a.call('getData')).revision;
+    const stale=sc(secondReq.id,'09:00',{replaceOthers:true,expectedRevision:staleRev});
+    // Another tab registers a new lot and changes the active schedule.
+    const thirdReq=manual();await a.call('mutate',thirdReq);
+    const before=await a.call('mutate',sc(thirdReq.id,'12:00',{replaceOthers:true}));
+    const backup=await a.call('exportBackup');
+    await assert.rejects(a.call('mutate',stale),/\[REJECTED\].*台帳が更新/);
+    assert.deepEqual(await a.call('getData'),before);
+    assert.equal(await a.call('exportBackup'),backup);
+    const fresh=sc(secondReq.id,'09:00',{replaceOthers:true,expectedRevision:before.revision});
+    const after=await a.call('mutate',fresh);
+    assert.equal(after.lots.find(l=>l.id===thirdReq.id).schedule.mode,'off');
+    assert.equal(after.lots.find(l=>l.id===secondReq.id).schedule.slots[0].time,'09:00');
+    assert.deepEqual(await a.call('mutate',fresh),after); // replay checks ID/hash before revision
+});
+test('stale cancelImport after cancel and reimport is rejected; fresh cancel and replay succeed',async()=>{
+    const a=env(), d=(await a.call('previewImport',[source])).documents[0];
+    const p={sources:[source],hash:d.hash,quantities:['12']};
+    const first=await a.call('mutate',request('import',p));
+    const stale=request('cancelImport',{hash:d.hash,expectedRevision:first.revision});
+    await a.call('mutate',request('cancelImport',{hash:d.hash})); // older client
+    const before=await a.call('mutate',request('import',{...p,quantities:['9']}));
+    assert.equal(before.lots[0].balance,900000);
+    const backup=await a.call('exportBackup');
+    await assert.rejects(a.call('mutate',stale),/\[REJECTED\].*台帳が更新/);
+    assert.deepEqual(await a.call('getData'),before);
+    assert.equal(await a.call('exportBackup'),backup);
+    const fresh=request('cancelImport',{hash:d.hash,expectedRevision:before.revision});
+    const after=await a.call('mutate',fresh);
+    assert.equal(after.lots.length,0);
+    assert.deepEqual(await a.call('mutate',fresh),after);
+});
+test('revision-protected schedule rejects a concurrent CAS miss instead of replaying stale input',async()=>{
+    const a=env(),before=await a.call('mutate',manual());
+    const append=a.store.append;let injected=false;
+    a.store.append=async(event,revision,original)=>{
+        if (event.type==='schedule'&&!injected) {
+            injected=true;
+            await a.call('mutate',manual({name:'架空薬B'}));
+        }
+        return append(event,revision,original);
+    };
+    const r=request('schedule',{lotId:before.lots[0].id,expectedRevision:before.revision,
+        schedule:{mode:'daily',start:'2027-01-01',slots:[{time:'08:00',qty:'1'}]}});
+    await assert.rejects(a.call('mutate',r),/\[REJECTED\].*台帳が更新/);
+    assert.equal(a.events.length,2);
+    assert.ok((await a.call('getData')).lots.every(l=>l.schedule.mode==='off'));
+    assert.equal((await a.call('operationStatus',r.id,r)).exists,false);
 });
 test('multiple lot allocation, undo and backup reconstruction',async()=>{
     const a=env(),id=(await a.call('mutate',manual())).lots[0].id, other=(await a.call('mutate',manual())).lots.find(l=>l.id!==id).id;

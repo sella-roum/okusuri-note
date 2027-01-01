@@ -13,7 +13,11 @@ const add = (parent, ...nodes) => {
 const button = (label, fn, secondary = false) => {
     const b = el('button', label, secondary ? 'secondary' : '');
     b.type = 'button';
-    b.onclick = fn;
+    // Guard asynchronous page content that may finish rendering during another operation.
+    // Disabled controls are the visible lock; the callback is a second, synchronous gate.
+    b.onclick = (event) => {
+        if (!busy && !accessDenied) return fn(event);
+    };
     return b;
 };
 const card = () => el('div', undefined, 'card');
@@ -105,6 +109,39 @@ let data = { lots: [], imports: [], logs: [], adjustments: [], usedSlots: {}, to
     dialogReq = null;
 const tabs = ['今日', 'お薬手帳', '在庫', '服薬履歴', '設定'];
 const glyphs = ['⌂', '▤', '▣', '◷', '⚙'];
+// Local, fixed line icons; the readable labels remain the accessible names.
+const navPaths = [
+    ['M3 10.5 12 3l9 7.5', 'M5 9.5V21h5v-6h4v6h5V9.5'],
+    ['M4 4h7a3 3 0 0 1 3 3v13a4 4 0 0 0-3-1.5H4z', 'M14 7a3 3 0 0 1 3-3h3v14.5h-3a4 4 0 0 0-3 1.5', 'M7 8h4m-4 4h4'],
+    ['M3 7h18v14H3z','M3 7l3-4h12l3 4','M9 12h6'],
+    ['M12 7v5l3 2','M12 3a9 9 0 1 1-9 9 9 9 0 0 1 9-9Z'],
+    ['M4 7h16M4 12h16M4 17h16','M8 5v4m8 1v4m-6 1v4']
+];
+function navigationIcon(index) {
+    const icon = el('span', undefined, 'navIcon');
+    icon.setAttribute('aria-hidden', 'true');
+    if (typeof document.createElementNS !== 'function') {
+        icon.textContent = glyphs[index];
+        return icon;
+    }
+    const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '24');
+    svg.setAttribute('height', '24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.7');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('focusable', 'false');
+    navPaths[index].forEach((d) => {
+        const path = document.createElementNS(ns, 'path');
+        path.setAttribute('d', d);
+        svg.append(path);
+    });
+    icon.append(svg);
+    return icon;
+}
 let memoryPending = null,
     memoryPendingHash = null,
     lastFetched = '';
@@ -181,12 +218,44 @@ function markPending(id, expected, digest = null) {
         /* unavailable in some iframe contexts */
     }
 }
+function focusPageHeading() {
+    if (accessDenied || document.hidden) return;
+    const section = $('page');
+    const heading = section?.querySelector?.('h2, h3') || section;
+    if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+    }
+}
+function restoreViewFocus(previous, currentPage, wasDialog = false) {
+    if (accessDenied || document.hidden || page !== currentPage || !previous || previous === document.body)
+        return;
+    // Do not steal focus from a control the user or the page has already selected.
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && focused !== previous) return;
+    const inClosedDialog = wasDialog && !$('dialog').open;
+    if (!inClosedDialog) {
+        // A stable ID can identify the same logical control after rendering.
+        // Never recover by label or array position: medication rows may have reordered.
+        const target = previous.isConnected ? previous : previous.id && $(previous.id);
+        if (target?.isConnected && !target.disabled && !target.hidden) {
+            if (focused !== target) {
+                target.focus({ preventScroll: true });
+                target.scrollIntoView?.({ block: 'nearest' });
+            }
+            return;
+        }
+    }
+    if ($('dialog').open) return; // Do not move focus behind a modal.
+    focusPageHeading();
+}
 function navigate(t) {
-    if (accessDenied) return;
+    if (accessDenied || busy) return;
     if (page !== t && !$('status').classList.contains('warn')) status('');
     page = t;
     render();
     window.scrollTo(0, 0);
+    focusPageHeading();
 }
 async function recover() {
     const id = pendingId();
@@ -207,11 +276,15 @@ async function recover() {
         );
     }
 }
+function setStatusNode(node, message, error = false) {
+    node.classList.toggle('warn', error);
+    // Identical notifications (including polling results) need not be re-announced.
+    if (node.textContent !== message) node.textContent = message;
+}
 function status(s, error = false) {
     if (accessDenied) return;
     const n = $('dialog').open ? $('dialogStatus') : $('status');
-    n.textContent = s;
-    n.className = error ? 'warn' : '';
+    setStatusNode(n, s, error);
 }
 function refreshButton(label, secondary = true) {
     const control = button(
@@ -239,9 +312,16 @@ function nowLocal() {
 }
 function setBusy(v) {
     busy = v;
+    document.body.dataset.busy = String(v);
+    // Leave the sibling live regions outside aria-busy so pending feedback
+    // can be announced while the operation is still in flight.
+    $('page')?.setAttribute('aria-busy', String(v));
+    $('dialogBody')?.setAttribute('aria-busy', String(v));
     document.querySelectorAll('button,input,textarea,select').forEach((n) => {
         if (v) {
-            n.dataset.wasDisabled = n.disabled ? '1' : '0';
+            // render() may run again while busy; do not overwrite the saved state.
+            if (n.dataset.wasDisabled === undefined)
+                n.dataset.wasDisabled = n.disabled ? '1' : '0';
             n.disabled = true;
         } else if (n.dataset.wasDisabled !== undefined) {
             n.disabled = n.dataset.wasDisabled === '1';
@@ -251,12 +331,13 @@ function setBusy(v) {
 }
 async function run(fn) {
     if (busy || accessDenied || liveCamera) return;
+    const focused = document.activeElement, currentPage = page, dialogWasOpen = $('dialog').open;
+    const statusNode = dialogWasOpen ? $('dialogStatus') : $('status');
+    const pendingText = dialogWasOpen ? '保存中…' : '処理中…';
+    const previousWarning = statusNode.classList.contains('warn') ? statusNode.textContent : '';
     setBusy(true);
-    document.body.setAttribute('aria-busy', 'true');
-    if ($('dialog').open) {
-        $('save').textContent = '保存中…';
-        status('保存中…');
-    }
+    if (dialogWasOpen) $('save').textContent = pendingText;
+    status(pendingText);
     try {
         await fn();
     } catch (e) {
@@ -265,9 +346,13 @@ async function run(fn) {
         if (accessDenied) {
             clearAccessState();
         } else {
+            // Operations with a more specific outcome keep it; a cancelled
+            // confirmation or no-op must not leave a false pending/success state.
+            if (statusNode.textContent === pendingText && !statusNode.classList.contains('warn'))
+                setStatusNode(statusNode, previousWarning, Boolean(previousWarning));
             setBusy(false);
             $('save').textContent = '保存';
-            document.body.setAttribute('aria-busy', 'false');
+            restoreViewFocus(focused, currentPage, dialogWasOpen);
         }
     }
 }
@@ -337,7 +422,7 @@ function field(parent, label, value = '', type = 'text', required = true) {
     return input;
 }
 function dialog(title, build, action) {
-    $('dialogStatus').textContent = '';
+    setStatusNode($('dialogStatus'), '');
     $('dialogTitle').textContent = title;
     $('dialogBody').replaceChildren();
     dialogReq = null;
@@ -378,13 +463,12 @@ function download(name, content, type = 'application/json') {
 function render() {
     stopLiveCamera();
     if (accessDenied) return;
+    const focused = document.activeElement;
     const nav = $('nav');
     if (!nav.childNodes.length)
         tabs.forEach((t, i) => {
             const b = button(t, () => navigate(t));
-            const glyph = el('span', glyphs[i], 'navIcon');
-            glyph.setAttribute('aria-hidden', 'true');
-            b.replaceChildren(glyph, el('span', t));
+            b.replaceChildren(navigationIcon(i), el('span', t));
             b.setAttribute('aria-label', t);
             nav.append(b);
         });
@@ -404,11 +488,25 @@ function render() {
         服薬履歴: historyPage,
         設定: settingsPage
     })[page](p);
+    // initialize/recover may render before the asynchronous operation completes.
+    // Newly created controls must remain locked until that operation settles.
+    if (busy) setBusy(true);
+    else restoreViewFocus(focused, page);
 }
 function scheduleEdit(l) {
+    // Import cards can intentionally retain their draft DOM while focus refresh
+    // updates data. Resolve the lot again so initial values and expectedRevision
+    // come from the same current snapshot, not an old card's closed-over object.
+    const current = data.lots.find((x) => x.id === l.id);
+    if (!current) {
+        status('この薬剤の情報が更新されています。最新の内容を確認してください。', true);
+        return;
+    }
+    l = current;
     dialog(
         l.name + ' の服薬予定',
         (p) => {
+            const expectedRevision = data.revision;
             p.append(
                 muted('処方指示に基づき設定してください。予定の自動確定は行いません。'),
                 muted('原本用法：' + (l.usage || 'なし'))
@@ -429,6 +527,10 @@ function scheduleEdit(l) {
                 end = field(p, '終了日（空欄可）', l.schedule.end || '', 'date', false);
             const container = el('div'),
                 entries = [];
+            let plus;
+            function syncSlotLimit() {
+                if (plus) plus.disabled = entries.length >= 12 || mode.value === 'off';
+            }
             p.append(container);
             function addSlot(s = { time: '08:00', qty: '', label: '' }) {
                 const c = card(),
@@ -441,6 +543,8 @@ function scheduleEdit(l) {
                         false
                     ),
                     label = field(c, '表示名', s.label, 'text', false);
+                time.required = qty.required = true;
+                qty.min = '0.00001';
                 const item = { time, qty, label };
                 entries.push(item);
                 c.append(
@@ -449,15 +553,17 @@ function scheduleEdit(l) {
                         () => {
                             entries.splice(entries.indexOf(item), 1);
                             c.remove();
+                            syncSlotLimit();
                         },
                         true
                     )
                 );
                 container.append(c);
+                syncSlotLimit();
             }
             l.schedule.slots.forEach(addSlot);
             if (!entries.length) addSlot();
-            const plus = button(
+            plus = button(
                 'タイミングを追加',
                 () => {
                     if (entries.length < 12) addSlot();
@@ -501,15 +607,6 @@ function scheduleEdit(l) {
                 preset.value = '';
             };
             p.append(preset, plus);
-            function updateMode() {
-                const off = mode.value === 'off';
-                for (const n of [start.parentElement, end.parentElement, container, plus, preset])
-                    n.hidden = off;
-                for (const n of [start, end, preset, ...container.querySelectorAll('input,button')])
-                    n.disabled = off;
-            }
-            mode.onchange = updateMode;
-            updateMode();
             const others = data.lots.filter(
                 (x) => x.id !== l.id && lotKey(x) === lotKey(l) && x.schedule.mode === 'daily'
             );
@@ -517,10 +614,44 @@ function scheduleEdit(l) {
             replace.type = 'checkbox';
             const label = el('label', '重複する旧ロットの予定を停止する（在庫は保持）');
             label.prepend(replace);
-            if (others.length)
-                p.append(muted('同じ薬剤の既存予定があります。停止の確認が必要です。'), label);
+            const overlapMessage = el('p', '', 'warn');
+            overlapMessage.setAttribute('aria-live', 'polite');
+            p.append(overlapMessage, label);
+            let overlapKey = '';
+            function updateOverlap() {
+                const overlap = mode.value === 'daily' && start.value &&
+                    (!end.value || start.value <= end.value)
+                    ? others.filter((x) =>
+                        (!x.schedule.end || x.schedule.end >= start.value) &&
+                        (!end.value || end.value >= x.schedule.start))
+                    : [];
+                const key = JSON.stringify([mode.value, start.value, end.value, overlap.map(x => x.id)]);
+                if (key !== overlapKey) replace.checked = false;
+                overlapKey = key;
+                const future = overlap.length > 0 && start.value > data.today;
+                overlapMessage.hidden = !overlap.length;
+                overlapMessage.textContent = future
+                    ? '未来開始の予定へは開始日に切り替えてください。現在の旧予定は停止できません。'
+                    : '同じ薬剤の予定期間が重複しています。旧予定の停止を確認してください。';
+                label.hidden = replace.disabled = !overlap.length || future;
+                replace.required = overlap.length > 0 && !future;
+            }
+            function updateMode() {
+                const off = mode.value === 'off';
+                for (const n of [start.parentElement, end.parentElement, container, plus, preset])
+                    n.hidden = off;
+                for (const n of [start, end, preset, ...container.querySelectorAll('input,button')])
+                    n.disabled = off;
+                start.required = !off;
+                syncSlotLimit();
+                updateOverlap();
+            }
+            mode.onchange = updateMode;
+            start.oninput = end.oninput = updateOverlap;
+            updateMode();
             return () => ({
                 lotId: l.id,
+                expectedRevision,
                 replaceOthers: replace.checked,
                 schedule:
                     mode.value === 'off'
@@ -551,6 +682,14 @@ function takeDialog(items) {
                 'datetime-local'
             );
             at.step = '1';
+            const dateNotice = el('p', '', 'warn');
+            dateNotice.setAttribute('aria-live', 'polite');
+            const dateConfirm = el('input');
+            dateConfirm.type = 'checkbox';
+            const dateConfirmLabel = el('label', '予定日と実際の日付が異なることを確認した');
+            dateConfirmLabel.prepend(dateConfirm);
+            p.append(dateNotice, dateConfirmLabel);
+            let updateDateConfirmation = () => {};
             const groups = medicationGroups();
             const fields = items.map((i) => {
                 const l = data.lots.find((x) => x.id === i.lotId),
@@ -616,6 +755,7 @@ function takeDialog(items) {
                     'number',
                     false
                 );
+                qty.min = '0.00001';
                 const split = el('input');
                 split.type = 'checkbox';
                 const splitLabel = el('label', '複数の調剤分から使用した');
@@ -642,18 +782,70 @@ function takeDialog(items) {
                         });
                     c.append(splitLabel, allocationBox);
                 }
+                const qtyNotice = el('p', '', 'warn');
+                qtyNotice.setAttribute('aria-live', 'polite');
+                c.append(qtyNotice);
+                function validateQuantity() {
+                    let message = '';
+                    if (select.value === 'taken' && qty.value !== '') {
+                        const amount = Math.round(Number(qty.value) * 100000);
+                        if (split.checked) {
+                            const parts = allocations.map((a) => ({
+                                value: a.input.value,
+                                amount: Math.round(Number(a.input.value) * 100000),
+                                lot: candidates.find(x => x.id === a.lotId)
+                            }));
+                            if (parts.some(a => a.amount > a.lot.balance))
+                                message = '在庫内訳が残数を超えています。';
+                            else if (parts.some(a => a.value !== '') &&
+                                parts.reduce((sum,a) => sum+a.amount, 0) !== amount)
+                                message = '在庫内訳の合計と服用量を一致させてください。';
+                        } else {
+                            const chosen = candidates.find(x => x.id === source.value);
+                            if (chosen && amount > chosen.balance)
+                                message = '選択した在庫の残数を超えています。';
+                        }
+                    }
+                    qtyNotice.textContent = message;
+                    qtyNotice.hidden = !message;
+                }
                 function mode() {
                     const taken = select.value === 'taken';
                     qty.parentElement.hidden = qty.disabled = !taken;
+                    qty.required = taken;
                     sourceWrap.hidden = source.disabled = !taken || split.checked;
                     splitLabel.hidden = split.disabled = !taken;
                     allocationBox.hidden = !taken || !split.checked;
                     for (const a of allocations) a.input.disabled = allocationBox.hidden;
+                    validateQuantity();
+                    updateDateConfirmation();
                 }
                 select.onchange = split.onchange = mode;
+                qty.oninput = source.onchange = validateQuantity;
+                for (const a of allocations) a.input.oninput = validateQuantity;
                 mode();
                 return { i, select, qty, source, split, allocations, mode };
             });
+            updateDateConfirmation = () => {
+                const actual = at.value.slice(0, 10);
+                const dates = [...new Set(fields.filter(f =>
+                    f.select.value !== 'omit' && f.i.slot)
+                    .map(f => f.i.slot.split('|')[1]))];
+                const mismatch = actual && dates.some(day => day !== actual);
+                dateNotice.hidden = dateConfirmLabel.hidden = !mismatch;
+                dateConfirm.disabled = !mismatch;
+                dateConfirm.required = Boolean(mismatch);
+                if (!mismatch) dateConfirm.checked = false;
+                dateNotice.textContent = mismatch
+                    ? '予定日 ' + dates.join('、') + ' に対し、実際の日付は ' + actual +
+                        ' です。記録先の予定日は変わりません。確認してから記録してください。'
+                    : '';
+            };
+            at.oninput = () => {
+                dateConfirm.checked = false;
+                updateDateConfirmation();
+            };
+            updateDateConfirmation();
             if (fields.length > 1)
                 p.prepend(
                     button(
@@ -779,7 +971,13 @@ function todayPage(p) {
     );
     fetched.id = 'lastFetched';
     p.append(progress, fetched);
-    if (!slots.length) p.append(muted('予定なし。在庫画面から設定できます。'));
+    if (!slots.length)
+        p.append(
+            add(card(), muted('予定なし。在庫画面から設定できます。'),
+                button('服薬予定を設定する', () => navigate('在庫'), true))
+        );
+    else if (!pending.length)
+        p.append(muted('本日のすべての予定を記録しました（服用・見送り・飲み忘れを含みます）。'));
     const byTime = new Map();
     for (const x of slots) {
         if (!byTime.has(x.time)) byTime.set(x.time, []);
@@ -790,7 +988,10 @@ function todayPage(p) {
             Number(a[1].every(recorded)) - Number(b[1].every(recorded)) || a[0].localeCompare(b[0])
     )) {
         const c = card();
-        c.append(el('h3', time));
+        const remaining = group.filter(x => !recorded(x)).length;
+        c.append(add(row(), el('h3', time), el('span',
+            remaining ? remaining + '件 未記録' : '記録済み',
+            remaining ? 'warn' : 'state-label')));
         for (const x of group) {
             const rec = recorded(x),
                 r = row(),
@@ -866,7 +1067,8 @@ function todayPage(p) {
             );
         }
     }
-    if (!warnings) p.append(muted('設定中の予定に基づく残薬不足はありません。'));
+    if (warnings) p.append(button('在庫を確認する', () => navigate('在庫'), true));
+    else p.append(muted('設定中の予定に基づく残薬不足はありません。'));
 }
 function jstTime(at, day) {
     const iso = new Date(Date.parse(at) + 9 * 3600000).toISOString();
@@ -1007,11 +1209,14 @@ async function decodeFile(file, collector = qrCollector) {
         !/\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(file.name)
     ) {
         const bytes = await file.arrayBuffer();
+        let value;
         try {
-            return [new TextDecoder('utf-8', { fatal: true }).decode(bytes)];
+            value = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
         } catch (_) {
-            return [new TextDecoder('shift_jis', { fatal: true }).decode(bytes)];
+            value = new TextDecoder('shift_jis', { fatal: true }).decode(bytes);
         }
+        if (!value.trim()) throw Error('CSV・文字列の内容が空です');
+        return [value];
     }
     const detector = await getDetector();
     const zxing = zxingAvailable();
@@ -1102,6 +1307,8 @@ async function decodeFile(file, collector = qrCollector) {
                             };
                     }
                     if (!hit) break;
+                    if (typeof hit.value === 'string' && !hit.value.trim())
+                        throw Error('QRの内容が空です');
                     decoded = true;
                     if (hit.value) results.add(hit.value);
                     const pts = hit.corners;
@@ -1131,7 +1338,9 @@ function invalidateImportPreview() {
 }
 function acceptImport(values, collector = qrCollector) {
     requireAccess();
-    const added = values.filter((value) => !sources.includes(value));
+    if (values.some((value) => typeof value !== 'string' || !value.trim()))
+        throw Error('データの内容が空です');
+    const added = [...new Set(values)].filter((value) => !sources.includes(value));
     if (added.some((value) => value.length > 200000))
         throw Error('1データ20万文字まで取り込めます');
     if (sources.length + added.length > 100) throw Error('一度に100件まで取り込めます');
@@ -1146,14 +1355,55 @@ function acceptImport(values, collector = qrCollector) {
 function importProgress(sa) {
     return 'QR連結 ' + sa.received + ' / ' + sa.total + '、不足：' + sa.missing.join(', ');
 }
+function importCandidateSummary() {
+    const pending = qrCollector.pending();
+    return '取り込み候補 ' + sources.length + ' 件' +
+        (pending ? ' ／ ' + importProgress(pending) : '');
+}
+function importReviewSummary(result) {
+    const registered = result.documents.filter((d) => d.duplicate).length;
+    return '解析結果：登録前確認 ' + (result.documents.length - registered) + ' 件、登録済み ' +
+        registered + ' 件、JAHIS分割待ち ' + result.pending.length + ' 組、エラー ' +
+        (result.errors || []).length + ' 件' +
+        (qrCollector.pending() ? '、連結QR未完了 1 組' : '');
+}
+function allImportDocumentsRegistered() {
+    return Boolean(preview && preview.documents.length &&
+        preview.documents.every((d) => d.duplicate) &&
+        !preview.pending.length && !(preview.errors || []).length &&
+        !qrCollector.pending());
+}
+function importCompletionReady() {
+    return allImportDocumentsRegistered() && !pasteDraft.trim() && !pendingId();
+}
+function importCompletionNotice() {
+    if (pasteDraft.trim()) return '貼り付け中の文字列を追加するか、入力を消去してください。';
+    if (pendingId()) return '未確定の保存があります。設定で保存結果を確認してください。';
+    return '登録状態を再確認してから、今回の候補だけを片づけます。';
+}
+function canFinishImport() {
+    // Core.cancelImport removes all lots for this hash; view() exposes all
+    // current lots even when balance is zero, but does not expose imports.
+    // A stale preview.duplicate (e.g. cancellation on another device) alone
+    // must never authorize discarding staged QR content.
+    return importCompletionReady() && preview.documents.every((d) => {
+        const count = d.visits?.reduce((total, visit) => total + visit.items.length, 0) || 0;
+        return count > 0 && data.lots.filter((lot) => lot.importHash === d.hash).length === count;
+    });
+}
+function clearImportDraft() {
+    sources = [];
+    preview = null;
+    pasteDraft = '';
+    importDraft.clear();
+    qrCollector.reset();
+}
 // One explicit session can collect multiple QR codes. Only genuinely new
 // candidates/SA parts extend the deadline, and the camera stays on until stopped.
 let liveCamera = null;
 function updateLiveProgress(session) {
     if (!session.progressNode) return;
-    const progress = qrCollector.pending();
-    const message = '取り込み候補 ' + sources.length + ' 件' +
-        (progress ? ' ／ ' + importProgress(progress) : '');
+    const message = importCandidateSummary();
     if (session.progressNode.textContent !== message) session.progressNode.textContent = message;
 }
 function liveStatus(session, message, error = false) {
@@ -1178,6 +1428,7 @@ function stopLiveCamera(message = '', error = false, refreshView = false) {
     const session = liveCamera;
     if (!session) return;
     liveCamera = null; // Invalidate any permission/decode promise still pending.
+    document.body.removeAttribute?.('data-live-camera');
     clearTimeout(session.timer);
     clearTimeout(session.deadline);
     if (session.stream) {
@@ -1225,7 +1476,7 @@ async function scanLiveFrame(session) {
                 );
                 if (liveCamera !== session || accessDenied) return;
                 if (hit) {
-                    if (hit.value === '') throw Error('QRの内容が空です');
+                    if (typeof hit.value === 'string' && !hit.value.trim()) throw Error('QRの内容が空です');
                     const before = JSON.stringify(qrCollector.pending());
                     const count = sources.length;
                     acceptImport(hit.value ? [hit.value] : [], staged);
@@ -1237,7 +1488,7 @@ async function scanLiveFrame(session) {
                         ? '読み取り済みのQRです。次のQRを映してください。'
                         : progress
                           ? importProgress(progress) + '。次のQRを映してください。'
-                          : '読み取り完了：' + sources.length + '件。続けて次のQRを映してください。');
+                          : '読み取り完了：' + sources.length + '件（候補）。続けて次のQRを映してください。');
                 }
             } catch (error) {
                 // Reject only the attempted frame. Its staged collector was not
@@ -1267,11 +1518,16 @@ async function startLiveCamera(panel, video, start, stop, progressNode, draftAre
         stream: null, timer: null, deadline: null, lastMessage: null, lastError: false
     };
     liveCamera = session;
+    document.body.setAttribute?.('data-live-camera', 'true');
     for (const [control] of lockedControls) control.disabled = true;
     if (draftArea) draftArea.hidden = true;
     panel.hidden = false;
     start.disabled = true;
     stop.disabled = false;
+    // The start button is now disabled. Move focus to the visible, explicit way
+    // to end a permission prompt/session, including on short landscape screens.
+    stop.focus?.({ preventScroll: true });
+    stop.scrollIntoView?.({ block: 'nearest' });
     updateLiveProgress(session);
     liveStatus(session, '背面カメラの起動を待っています。');
     // Stop even if a permission prompt or playback never completes.
@@ -1306,15 +1562,17 @@ async function startLiveCamera(panel, video, start, stop, progressNode, draftAre
 }
 function importPage(p) {
     p.append(
-        el('h2', 'QR / CSV 取り込み'),
-        muted('QR読み取り方式：' + qrModeLabel()),
-        muted(
-            '画像・CSVを複数選択できます。QR画像は端末内で解析します。連結QRは同じ調剤の1組ずつ読み取り、全連番と原本を確認してください。非対応形式や不明なデータは取り込めません。ZXing未同梱の場合は連結QRを取り込まないでください。'
-        )
+        el('h2', 'QR / CSV 取り込み', 'import-heading'),
+        muted('読み取り → 内容を確認 → 登録。QR画像は端末内で解析し、確認前には登録しません。')
     );
     const c = card();
+    c.append(
+        el('h3', '1. QR・CSVを追加', 'import-step-label'),
+        muted('連結QRは同じ調剤の1組ずつ読み取ってください。')
+    );
     const draftArea = el('div');
     const draftCard = card();
+    draftCard.append(el('h3', '2. 取り込み候補を確認', 'import-step-label'));
     draftArea.append(draftCard);
     const f = el('input');
     f.type = 'file';
@@ -1344,7 +1602,7 @@ function importPage(p) {
     video.setAttribute('muted', '');
     const liveProgress = muted('');
     liveProgress.id = 'liveImportProgress';
-    liveProgress.setAttribute('aria-live', 'polite');
+    liveProgress.classList.add('import-summary');
     const liveNotice = muted('');
     liveNotice.id = 'liveImportStatus';
     // The page-level status already announces these messages to screen readers.
@@ -1359,16 +1617,36 @@ function importPage(p) {
     }, true);
     liveStop.id = 'importLiveStop';
     liveStop.disabled = true;
-    livePanel.append(video, liveProgress, liveNotice, muted('QR全体を映し、読み取り後は次のQRに移してください。解析・確認や画像追加の前にカメラを停止してください。'), liveStop);
+    livePanel.append(
+        add(el('div', undefined, 'row import-scanner-actions'), liveProgress, liveStop),
+        video,
+        liveNotice,
+        muted('QR全体を映し、次のQRへ進んでください。候補を確認する前にカメラを停止します。')
+    );
     const liveAvailable = window.isSecureContext && !!navigator.mediaDevices?.getUserMedia && zxingAvailable();
     liveStart.disabled = !liveAvailable;
+    shoot.classList.add('secondary');
+    const fileLabel = el('label', '撮影済みQR画像・CSV・テキスト');
+    fileLabel.append(f);
+    const alternatives = el('div', undefined, 'import-alternatives');
+    alternatives.append(
+        el('h3', 'その他の読み取り方法'),
+        muted('ライブカメラが使えない場合はこちらを利用できます。複数ファイルも選べます。'),
+        shoot, fileLabel, camera
+    );
+    const details = el('details');
+    details.append(
+        el('summary', '対応形式・読み取り方式'),
+        muted('QR読み取り方式：' + qrModeLabel()),
+        muted('連結QRは全連番と原本の内容を確認してください。非対応形式や不明なデータは取り込めません。ZXingが利用できない場合は連結QRを取り込まないでください。')
+    );
+    const fileSummary = el('p', '', 'import-file-summary');
+    fileSummary.id = 'importFileSummary';
+    fileSummary.hidden = true;
     c.append(
-        add(el('div', undefined, 'actions'), liveStart, shoot, f),
-        livePanel,
-        camera,
-        muted(liveAvailable
-            ? 'QRを連続して映す方法と、端末のカメラで1枚ずつ撮る方法があります。開かない場合は撮影済み画像を追加してください。'
-            : 'ライブカメラが利用できない環境です。QRを撮る、撮影済み画像、CSV・文字列の追加を利用できます。')
+        add(el('div', undefined, 'actions import-primary'), liveStart),
+        !liveAvailable ? muted('この環境ではライブカメラを利用できません。以下の方法で追加できます。') : muted('同じカメラ起動中に複数のQRを続けて読み取れます。'),
+        livePanel, alternatives, fileSummary, details
     );
     const readSelection = async (input) => {
         if (liveCamera) return;
@@ -1378,27 +1656,30 @@ function importPage(p) {
         const restoreFocus = input === camera && document.activeElement === shoot;
         await run(async () => {
             const errors = [];
+            let successes = 0, unchanged = 0;
             for (const [i, file] of files.entries()) {
                 status('読み取り中 ' + (i + 1) + ' / ' + files.length + '：' + file.name);
                 try {
                     // Commit a whole photo only after all decoded values fit the batch.
                     const staged = qrCollector.fork();
+                    const before = importCandidateSummary();
                     acceptImport(await decodeFile(file, staged), staged);
+                    if (before === importCandidateSummary()) unchanged++;
+                    else successes++;
                 } catch (e) {
                     requireAccess();
                     errors.push(file.name + ': ' + e.message);
                 }
             }
             render();
+            const detail = $('importFileSummary');
+            detail.textContent = 'ファイル読み取り：追加・進捗あり ' + successes + '件、追加なし（重複等）' + unchanged +
+                '件、失敗 ' + errors.length + '件。';
+            detail.classList.toggle('warn', Boolean(errors.length));
+            detail.hidden = false;
             const progress = qrCollector.pending();
-            status(
-                errors.length
-                    ? errors.join('\n')
-                    : progress
-                      ? importProgress(progress)
-                      : '読み取り完了：' + sources.length + '件',
-                !!errors.length
-            );
+            status(errors.length ? errors.join('\n') :
+                progress ? importProgress(progress) : '読み取り完了：' + sources.length + '件', Boolean(errors.length));
         });
         if (restoreFocus && document.activeElement === document.body) {
             const next = $('importCamera');
@@ -1424,24 +1705,39 @@ function importPage(p) {
                     return;
                 }
                 pasteDraft = '';
-                status('');
                 render();
+                status('文字列を追加しました。' + importCandidateSummary());
             }
         })
     );
-    draftCard.append(muted('取り込み候補 ' + sources.length + ' 件'));
+    const candidateSummary = el('p', '取り込み候補 ' + sources.length + ' 件', 'import-summary');
+    candidateSummary.id = 'importCandidateSummary';
+    const candidateNotice = el('p', '', 'warn import-error');
+    candidateNotice.id = 'importCandidateNotice';
+    candidateNotice.hidden = true;
+    draftCard.append(candidateSummary, candidateNotice);
     const sa = qrCollector.pending();
-    if (sa) draftCard.append(el('p', importProgress(sa), 'warn'));
+    if (sa) draftCard.append(
+        el('p', importProgress(sa), 'warn'),
+        muted('連結QRが途中です。不足分を読み取るまでこの組は解析・登録できません。')
+    );
     if (qrCollector.hasState())
         draftCard.append(
             button(
                 'QR連結の読み取り状態をリセット',
                 () => {
-                    if (liveCamera) return;
-                    if (qrCollector.pending()) invalidateImportPreview();
+                    if (liveCamera || busy) return;
+                    if (pendingId()) {
+                        status('未確定の保存があります。設定で保存結果を確認してください。', true);
+                        return;
+                    }
+                    if (qrCollector.pending()) {
+                        if (!window.confirm('読み取り途中の連結QRをリセットしますか？読み取った連番だけが失われ、取り込み候補と登録済みデータは残ります。')) return;
+                        invalidateImportPreview();
+                    }
                     qrCollector.reset();
-                    status('');
                     render();
+                    status('連結QRの状態をリセットしました。' + importCandidateSummary());
                 },
                 true
             )
@@ -1454,6 +1750,10 @@ function importPage(p) {
                 '除外',
                 () => {
                     if (liveCamera) return;
+                    if (pendingId()) {
+                        status('未確定の保存があります。設定で保存結果を確認してから候補を除外してください。', true);
+                        return;
+                    }
                     qrCollector.exclude(sources[i]);
                     sources.splice(i, 1);
                     invalidateImportPreview();
@@ -1465,13 +1765,16 @@ function importPage(p) {
         );
         draftCard.append(r);
     });
-    const analyze = button('解析・確認', () =>
+    const analyze = button('解析・確認', () => {
+        if (busy || liveCamera || !sources.length) return;
+        if (qrCollector.pending() && !window.confirm('連結QRが途中です。未完了の連結は保持されますが、今回は読み取れた候補だけを解析しますか？')) return;
         run(async () => {
             preview = await api('previewImport', sources);
             render();
-            status('解析完了');
-        })
-    );
+            status('解析完了', Boolean(preview.pending.length || (preview.errors || []).length || qrCollector.pending()));
+        });
+    });
+    analyze.id = 'importAnalyze';
     analyze.disabled = sources.length === 0;
     const hasDraft = () =>
         Boolean(
@@ -1480,15 +1783,15 @@ function importPage(p) {
     const clear = button(
         '全クリア',
         () => {
-            if (liveCamera || !hasDraft() || !window.confirm('入力中の内容と取り込み候補をすべて消去しますか？'))
+            if (liveCamera || busy || !hasDraft()) return;
+            if (pendingId()) {
+                status('未確定の保存があります。設定から保存結果を確認してから候補を消去してください。', true);
                 return;
-            sources = [];
-            preview = null;
-            pasteDraft = '';
-            importDraft.clear();
-            qrCollector.reset();
-            status('');
+            }
+            if (!window.confirm('入力中の内容と取り込み候補をすべて消去しますか？登録済みのデータは消去されません。')) return;
+            clearImportDraft();
             render();
+            status('入力中の候補を消去しました。登録済みのデータは変更していません。');
         },
         true
     );
@@ -1497,10 +1800,23 @@ function importPage(p) {
         if (liveCamera) return;
         pasteDraft = paste.value;
         clear.disabled = !hasDraft();
+        const finish = $('importFinish');
+        if (finish) {
+            finish.disabled = !importCompletionReady();
+            $('importFinishNotice').textContent = importCompletionNotice();
+        }
     };
     draftCard.append(add(el('div', undefined, 'actions'), analyze, clear));
     p.append(c, draftArea);
     if (!preview) return;
+    const review = el('div', undefined, 'import-review');
+    review.append(el('h3', '3. 解析結果を確認して登録', 'import-step-label'));
+    const reviewSummary = el('p', importReviewSummary(preview), 'import-summary');
+    reviewSummary.id = 'importReviewSummary';
+    review.append(reviewSummary);
+    if (qrCollector.pending() || preview.pending.length || (preview.errors || []).length)
+        review.append(el('p', '未完了・エラーの候補は登録対象外です。続きのQRを追加するか、該当候補を確認してください。', 'warn'));
+    draftArea.append(review);
     const duplicateCount = preview.documents.filter((d) => d.duplicate).length;
     if (duplicateCount) draftArea.append(muted('登録済み・完了：' + duplicateCount + '件'));
     for (const err of preview.errors || [])
@@ -1540,7 +1856,15 @@ function importPage(p) {
         const draft = importDraft.get(d.hash) || { quantities: [], confirmed: false };
         importDraft.set(d.hash, draft);
         const box = card();
-        box.append(el('h3', d.version + (d.duplicate ? ' ／ 登録済み' : '')));
+        const inlineError = el('p', '', 'warn import-error');
+        inlineError.hidden = true;
+        // The global status is already announced by its live region; this
+        // visible copy beside the relevant button must not announce twice.
+        const showInlineError = (message = '') => {
+            inlineError.textContent = message;
+            inlineError.hidden = !message;
+        };
+        box.append(muted('登録前の調剤データ'), el('h3', d.version));
         const qs = [];
         const basisAt = draft.basisAt || nowLocal();
         const basisInput = field(box, '実在庫の基準日時（日本時間）', basisAt, 'datetime-local');
@@ -1549,6 +1873,7 @@ function importPage(p) {
             if (liveCamera) return;
             draft.basisAt = basisInput.value;
             draft.confirmed = confirmed.checked = false;
+            showInlineError();
         };
         for (const v of d.visits) {
             box.append(el('p', v.date + ' ' + v.pharmacy + ' ' + v.hospital));
@@ -1581,6 +1906,7 @@ function importPage(p) {
                     if (liveCamera) return;
                     draft.quantities[index] = q.value;
                     draft.confirmed = confirmed.checked = false;
+                    showInlineError();
                 };
                 qs.push(q);
                 box.append(b);
@@ -1592,6 +1918,7 @@ function importPage(p) {
         confirmed.onchange = () => {
             if (liveCamera) return;
             draft.confirmed = confirmed.checked;
+            showInlineError();
         };
         const label = el('label', ' 調剤量・実残数・本人のデータであることを確認した');
         label.prepend(confirmed);
@@ -1601,17 +1928,20 @@ function importPage(p) {
                 '基準日時時点の実在庫を入力してください。基準日時より前の服薬は二重減算防止のため登録できません。'
             )
         );
-        let pendingReq = null;
         const b = button('このデータを登録', () => {
             if (busy || liveCamera) return;
-            if (
-                !confirmed.checked ||
-                !basisInput.reportValidity() ||
-                qs.some((q) => !q.reportValidity())
-            ) {
+            if (!confirmed.checked) {
+                showInlineError('数量と確認欄を確認してください');
+                status('数量と確認欄を確認してください', true);
+                confirmed.focus();
+                return;
+            }
+            if (!basisInput.reportValidity() || qs.some((q) => !q.reportValidity())) {
+                showInlineError('実在庫の基準日時と数量を確認してください');
                 status('数量と確認欄を確認してください', true);
                 return;
             }
+            showInlineError();
             run(async () => {
                 const payload = {
                     sources: d.indices.map((i) => sources[i]),
@@ -1619,18 +1949,84 @@ function importPage(p) {
                     quantities: qs.map((q) => q.value),
                     basisAt: basisInput.value + ':00+09:00'
                 };
-                const key = JSON.stringify(payload);
-                if (!pendingReq || pendingReq.key !== key)
-                    pendingReq = { key, req: { id: newId(), type: 'import', payload } };
-                await mutate('import', payload, pendingReq.req);
+                try {
+                    // Keep the request only in this in-memory draft so a render
+                    // or navigation does not prevent retry of the same request.
+                    const key = JSON.stringify(payload);
+                    if (!draft.pendingReq || draft.pendingReq.key !== key) {
+                        if (pendingId()) throw Error('未確定の保存があります。同じ内容で再試行するか、設定で保存結果を確認してください。');
+                        draft.pendingReq = { key, req: { id: newId(), type: 'import', payload } };
+                    }
+                    await mutate('import', payload, draft.pendingReq.req);
+                } catch (error) {
+                    // Preserve staged input and the same request ID for retry.
+                    if (!accessDenied) showInlineError(error.message);
+                    throw error;
+                }
                 d.duplicate = true;
                 importDraft.delete(d.hash);
                 render();
             });
         });
         b.disabled = d.duplicate;
-        box.append(b);
+        box.append(inlineError, b);
         draftArea.append(box);
+    }
+    if (allImportDocumentsRegistered()) {
+        const notice = muted(importCompletionNotice());
+        notice.id = 'importFinishNotice';
+        const finishError = el('p', '', 'warn import-error');
+        finishError.hidden = true;
+        const complete = add(
+            card(),
+            el('h3', '取り込みの完了', 'import-step-label'),
+            muted('必要な服薬予定を設定したら、今回の候補を片づけて次の取り込みを開始できます。登録済みのデータは残ります。'),
+            notice, finishError
+        );
+        const finish = button('取り込みを完了する', async () => {
+            if (busy || liveCamera || !importCompletionReady()) return;
+            let finished = false, stale = false;
+            await run(async () => {
+                try {
+                    // Always re-read before discarding a staged source. The
+                    // previous duplicate flag can be stale across devices.
+                    acceptData(await api('getData'));
+                    bookCache = null;
+                    if (!canFinishImport()) {
+                        invalidateImportPreview();
+                        render();
+                        const message = '登録状態が変わりました。候補は保持しています。もう一度解析・確認してください。';
+                        const warning = $('importCandidateNotice');
+                        warning.textContent = message;
+                        warning.hidden = false;
+                        status(message, true);
+                        stale = true;
+                        return;
+                    }
+                    clearImportDraft();
+                    render();
+                    status('取り込みを完了しました。登録済みのデータはお薬手帳から確認できます。');
+                    finished = true;
+                } catch (error) {
+                    if (!accessDenied) {
+                        finishError.textContent = '登録済みの状態を確認できませんでした。候補は保持しています。';
+                        finishError.hidden = false;
+                    }
+                    throw error;
+                }
+            });
+            if (!accessDenied && page === '取り込み' && (finished || stale)) {
+                const start = $('importLiveCamera');
+                const target = stale ? $('importAnalyze') : start?.disabled ? $('importCamera') : start;
+                target?.focus({ preventScroll: true });
+                target?.scrollIntoView({ block: 'nearest' });
+            }
+        });
+        finish.id = 'importFinish';
+        finish.disabled = !importCompletionReady();
+        complete.classList.add('import-complete');
+        complete.append(finish);
+        draftArea.append(complete);
     }
 }
 function manual() {
@@ -1662,7 +2058,7 @@ function manual() {
         'manual'
     );
 }
-const expandedStock = new Set();
+const expandedStock = new Map();
 function stockPage(p) {
     p.append(
         el('h2', '在庫管理'),
@@ -1696,7 +2092,7 @@ function stockPage(p) {
             const visible = g.lots.filter((l) => l.balance > 0 || active(l) || showEmpty);
             if (
                 !visible.length ||
-                !g.lots.some((l) =>
+                !visible.some((l) =>
                     (l.name + ' ' + l.pharmacy).normalize('NFKC').toLowerCase().includes(term)
                 )
             )
@@ -1792,19 +2188,26 @@ function stockPage(p) {
                     details.append(section);
                 }
             }
-            details.open = visible.length === 1 || expandedStock.has(key);
+            details.open = expandedStock.get(key) ?? visible.length === 1;
             if (details.open) buildDetails();
             details.ontoggle = () => {
-                if (accessDenied) return;
-                if (details.open) {
-                    expandedStock.add(key);
-                    buildDetails();
-                } else expandedStock.delete(key);
+                if (accessDenied || !details.isConnected) return;
+                expandedStock.set(key, details.open);
+                if (details.open) buildDetails();
             };
             c.append(details);
             list.append(c);
         }
-        if (!list.childNodes.length) list.append(muted('該当する在庫はありません。'));
+        if (!list.childNodes.length) {
+            list.append(muted('該当する在庫はありません。'));
+            if (data.lots.length && (term || !showEmpty)) {
+                list.append(button('検索条件をリセット', () => {
+                    search.value = searchStock = '';
+                    empty.checked = showEmpty = true;
+                    update();
+                }, true));
+            }
+        }
     }
     let timer;
     search.oninput = () => {
@@ -1821,14 +2224,17 @@ function stockPage(p) {
 function bookPage(p) {
     p.append(
         el('h2', 'お薬手帳'),
-        button('QR / CSV 取り込み', () => navigate('取り込み'))
+        add(el('div', undefined, 'actions'),
+            button('QR / CSV 取り込み', () => navigate('取り込み')),
+            refreshButton('更新'))
     );
     const q = field(p, '薬剤名・医療機関・薬局・日付', searchBook, 'search', false),
         list = el('div');
     p.append(list);
     let offset = 0;
     const update = () => {
-        if (accessDenied) return;
+        if (accessDenied || !bookCache) return;
+        const expectedRevision = data.revision;
         list.replaceChildren();
         const byImport = new Map();
         for (const l of data.lots) {
@@ -1886,11 +2292,13 @@ function bookPage(p) {
                             '取り込みを取り消す',
                             (p) => {
                                 p.append(
+                                    muted('取消対象：' + d.visits.map(v =>
+                                        v.date + ' ／ ' + (v.pharmacy || '薬局情報なし')).join('、')),
                                     muted(
                                         '服薬・在庫調整・有効な予定がない調剤のみ取り消せます。原本と操作履歴は保持します。'
                                     )
                                 );
-                                return () => ({ hash: d.hash });
+                                return () => ({ hash: d.hash, expectedRevision });
                             },
                             'cancelImport'
                         ),
@@ -1973,7 +2381,7 @@ function bookPage(p) {
     }
 }
 function historyPage(p) {
-    p.append(el('h2', '服薬履歴・在庫履歴'));
+    p.append(add(row(), el('h2', '服薬履歴・在庫履歴'), refreshButton('更新')));
     const d = field(p, '日付で絞り込み（空欄は全件）', historyDay, 'date', false),
         list = el('div');
     p.append(list);
@@ -2008,6 +2416,10 @@ function historyPage(p) {
                                     (i.void ? ' ／ 取消済み' : '')
                             )
                         );
+                        if (i.slot) {
+                            const [, plannedDay, plannedTime] = i.slot.split('|');
+                            c.append(muted('予定：' + plannedDay + ' ' + plannedTime));
+                        }
                         if (i.allocations)
                             c.append(
                                 muted(
@@ -2036,7 +2448,9 @@ function historyPage(p) {
                                                     muted(
                                                         l.name +
                                                             ' の記録のみ取消します。必要に応じて再登録してください。'
-                                                    )
+                                                    ),
+                                                    muted('実際の日時：' + jst + '（日本時間）'),
+                                                    ...(i.slot ? [muted('予定：' + i.slot.split('|').slice(1).join(' '))] : [])
                                                 );
                                                 return () => ({ target: x.id, indices: [index] });
                                             },
@@ -2145,31 +2559,56 @@ function settingsPage(p) {
     restore.type = 'file';
     restore.accept = '.json,application/json';
     restore.setAttribute('aria-label', 'バックアップファイル');
+    const canRestore = data.revision === 1;
+    restore.disabled = !canRestore;
+    const restoreButton = button(
+        '復元を確認',
+        () =>
+            run(async () => {
+                if (data.revision !== 1) throw Error('既存台帳には復元できません。');
+                if (!restore.files.length)
+                    throw Error('バックアップファイルを選択してください');
+                if (restore.files[0].size > 32000000) throw Error('ファイルが大きすぎます');
+                if (!window.confirm('空の台帳に復元しますか？')) return;
+                acceptData(
+                    await api('restoreBackup', await restore.files[0].text(), '空の台帳に復元')
+                );
+                bookCache = null;
+                render();
+                status('復元しました');
+            }),
+        true
+    );
+    restoreButton.disabled = !canRestore;
     const restoreCard = add(
         card(),
         el('h3', 'バックアップ復元（空の台帳専用）'),
         muted(
             'このSitesの空の台帳にだけ復元できます。既存データを上書きしません。'
         ),
+        ...(canRestore ? [] : [el('p', '現在の台帳には記録があるため復元できません。', 'muted')]),
         restore,
-        button(
-            '復元を確認',
-            () =>
-                run(async () => {
-                    if (!restore.files.length)
-                        throw Error('バックアップファイルを選択してください');
-                    if (restore.files[0].size > 32000000) throw Error('ファイルが大きすぎます');
-                    if (!window.confirm('空の台帳に復元しますか？')) return;
-                    acceptData(
-                        await api('restoreBackup', await restore.files[0].text(), '空の台帳に復元')
-                    );
-                    bookCache = null;
-                    render();
-                    status('復元しました');
-                }),
-            true
-        )
+        restoreButton
     );
+    const pending = Boolean(pendingId());
+    const checkPending = button('保存結果を確認', () => run(async () => {
+        await recover();
+        if (!pendingId()) render();
+    }), true);
+    const clearPending = button('未確定操作を解除', () => {
+        const expected = pendingId();
+        if (!expected) return;
+        if (window.confirm('服薬履歴・在庫を確認しましたか？未確定の操作は再登録前に必ず確認してください。')) {
+            if (pendingId() !== expected) {
+                status('別の操作の保存結果が未確定です。最新の内容を確認して再試行してください。', true);
+                return;
+            }
+            markPending(null, expected);
+            render();
+            status('未確定操作を解除しました');
+        }
+    }, true);
+    checkPending.disabled = clearPending.disabled = !pending;
     p.append(
         el('h2', '設定'),
         add(card(), el('h3', '外観'), theme),
@@ -2194,24 +2633,9 @@ function settingsPage(p) {
         add(
             card(),
             el('h3', '未確定の保存'),
-            add(
-                el('div', undefined, 'actions'),
-                button('保存結果を確認', () => run(recover), true),
-                button(
-                    '未確定操作を解除',
-                    () => {
-                        if (
-                            window.confirm(
-                                '服薬履歴・在庫を確認しましたか？未確定の操作は再登録前に必ず確認してください。'
-                            )
-                        ) {
-                            markPending(null, pendingId());
-                            status('未確定操作を解除しました');
-                        }
-                    },
-                    true
-                )
-            )
+            el('p', pending ? '保存結果の確認が必要です。' : '未確定の保存はありません。',
+                pending ? 'warn' : 'muted'),
+            add(el('div', undefined, 'actions'), checkPending, clearPending)
         ),
         restoreCard,
         add(
@@ -2241,6 +2665,9 @@ try {
 } catch (_) {}
 let refreshInFlight = false,
     lastRefresh = 0;
+function editingControl() {
+    return Boolean(document.activeElement?.matches?.('input, textarea, select, [contenteditable="true"]'));
+}
 async function refresh() {
     if (
         accessDenied ||
@@ -2254,20 +2681,31 @@ async function refresh() {
         return;
     refreshInFlight = true;
     lastRefresh = Date.now();
-    const revision = data.revision;
+    const snapshot = data;
     try {
         const next = await api('getData');
-        if (!busy && !$('dialog').open && data.revision === revision && next.revision >= revision) {
-            const changed = next.revision !== revision || next.today !== data.today;
+        // A manual refresh or mutation can accept newer data with the same
+        // revision. Check snapshot identity as well as revision, and do not
+        // replace a view while its visible form is being edited.
+        if (
+            !busy &&
+            !$('dialog').open &&
+            !document.hidden &&
+            !editingControl() &&
+            data === snapshot &&
+            next.revision >= snapshot.revision
+        ) {
+            const changed = next.revision !== snapshot.revision || next.today !== data.today;
             acceptData(next);
             if (changed) {
                 bookCache = null;
-                if (page !== '取り込み') render();
+                // Both views hold unsubmitted local inputs (QR and backup file).
+                if (page !== '取り込み' && page !== '設定') render();
             } else if ($('lastFetched'))
                 $('lastFetched').textContent = '最終取得：' + lastFetched + '（日本時間）';
         }
     } catch (_) {
-        if (!accessDenied && !busy && !$('dialog').open && page === '今日')
+        if (!accessDenied && !busy && !$('dialog').open && ['今日', '在庫', 'お薬手帳', '服薬履歴'].includes(page))
             status(
                 '自動更新できませんでした。表示が最新でない可能性があります。更新ボタンから再試行してください。',
                 true
@@ -2291,7 +2729,12 @@ function initialize() {
         try {
             acceptData(await api('getData'));
         } catch (e) {
-            if (!accessDenied) $('page').replaceChildren(button('再読み込み', initialize));
+            if (!accessDenied) {
+                const retry = button('再読み込み', initialize);
+                retry.id = 'initialReload';
+                $('page').replaceChildren(retry);
+                setBusy(true);
+            }
             throw e;
         }
         ready = true;

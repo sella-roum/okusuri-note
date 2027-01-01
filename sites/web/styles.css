@@ -1,54 +1,78 @@
 :root {
     color-scheme: light;
-    --bg: #f4f6f5;
+    --bg: #f3f6f5;
     --card: #fff;
     --ink: #172b28;
-    --sub: #506762;
+    --sub: #49615b;
     --accent: #126c60;
+    --accent-ink: #10594e;
+    --accent-soft: #e4f1ed;
     --line: #d4dfda;
     --control: #718782;
     --warn: #944014;
+    --warn-bg: #fff3e8;
+    --danger: #992633;
     --focus: #9b5610;
-    --radius: 12px;
-    --nav-height: 72px;
+    --radius: 14px;
+    --nav-height: max(76px, 4.75rem);
+    --shadow: 0 2px 8px rgb(23 43 40 / 5%);
+    --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%2349615b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 @media (prefers-color-scheme: dark) {
     :root {
         color-scheme: dark;
         --bg: #101b1a;
-        --card: #1a2826;
+        --card: #1b2926;
         --ink: #e2efeb;
         --sub: #b4c6c1;
         --accent: #126c60;
+        --accent-ink: #b3e8db;
+        --accent-soft: #26443c;
         --line: #3b514d;
         --control: #819691;
         --warn: #ffc18a;
+        --warn-bg: #372a20;
+        --danger: #a32b38;
         --focus: #ffc18a;
+        --shadow: none;
+        --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23b4c6c1' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     }
 }
 html[data-theme='light'] {
     color-scheme: light;
-    --bg: #f4f6f5;
+    --bg: #f3f6f5;
     --card: #fff;
     --ink: #172b28;
-    --sub: #506762;
+    --sub: #49615b;
     --accent: #126c60;
+    --accent-ink: #10594e;
+    --accent-soft: #e4f1ed;
     --line: #d4dfda;
     --control: #718782;
     --warn: #944014;
+    --warn-bg: #fff3e8;
+    --danger: #992633;
     --focus: #9b5610;
+    --shadow: 0 2px 8px rgb(23 43 40 / 5%);
+    --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%2349615b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 html[data-theme='dark'] {
     color-scheme: dark;
     --bg: #101b1a;
-    --card: #1a2826;
+    --card: #1b2926;
     --ink: #e2efeb;
     --sub: #b4c6c1;
     --accent: #126c60;
+    --accent-ink: #b3e8db;
+    --accent-soft: #26443c;
     --line: #3b514d;
     --control: #819691;
     --warn: #ffc18a;
+    --warn-bg: #372a20;
+    --danger: #a32b38;
     --focus: #ffc18a;
+    --shadow: none;
+    --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23b4c6c1' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 * {
     box-sizing: border-box;
@@ -56,17 +80,18 @@ html[data-theme='dark'] {
 [hidden] {
     display: none !important;
 }
+html {
+    scroll-padding-block-end: calc(var(--nav-height) + 12px + env(safe-area-inset-bottom));
+}
 body {
     margin: 0;
     background: var(--bg);
     color: var(--ink);
-    font:
-        16px/1.55 system-ui,
-        sans-serif;
+    font: 1rem/1.6 system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
     overflow-wrap: anywhere;
 }
 header {
-    padding: 10px 16px;
+    padding: 12px max(16px, env(safe-area-inset-right)) 12px max(16px, env(safe-area-inset-left));
     background: var(--card);
     border-bottom: 1px solid var(--line);
 }
@@ -77,15 +102,19 @@ p {
     margin: 0 0 8px;
 }
 h1 {
-    font-size: 19px;
+    font-size: 1.25rem;
+    line-height: 1.35;
+    letter-spacing: .01em;
     margin: 0;
 }
 h2 {
-    font-size: 21px;
-    margin-top: 16px;
+    font-size: 1.375rem;
+    line-height: 1.4;
+    margin-top: 20px;
 }
 h3 {
-    font-size: 17px;
+    font-size: 1.0625rem;
+    line-height: 1.45;
 }
 #page > :first-child {
     margin-top: 0;
@@ -93,7 +122,30 @@ h3 {
 main {
     max-width: 800px;
     margin: auto;
-    padding: 12px 16px calc(var(--nav-height) + 18px + env(safe-area-inset-bottom));
+    padding: 16px max(16px, env(safe-area-inset-right))
+        calc(var(--nav-height) + 24px + env(safe-area-inset-bottom))
+        max(16px, env(safe-area-inset-left));
+}
+.skip-link {
+    position: fixed;
+    z-index: 10;
+    inset: max(8px, env(safe-area-inset-top)) auto auto max(8px, env(safe-area-inset-left));
+    padding: 10px 14px;
+    background: var(--card);
+    color: var(--ink);
+    border: 2px solid var(--control);
+    border-radius: 8px;
+    clip-path: inset(50%);
+}
+.skip-link:not(:focus) {
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+}
+.skip-link:focus {
+    clip-path: none;
 }
 nav {
     position: fixed;
@@ -101,95 +153,166 @@ nav {
     z-index: 5;
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    padding: 5px 3px calc(5px + env(safe-area-inset-bottom));
-    gap: 2px;
+    padding: 5px max(8px, env(safe-area-inset-right))
+        calc(5px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+    gap: 4px;
     background: var(--card);
     border-top: 1px solid var(--line);
 }
 nav button {
-    padding: 4px 1px;
-    min-height: 56px;
-    font-size: 11px;
+    padding: 5px 2px;
+    min-height: 60px;
+    font-size: .875rem;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
+    gap: 4px;
     line-height: 1.2;
     min-width: 0;
+    max-width: 100%;
+    border-radius: 10px;
+    border: 1px solid transparent;
     background: transparent;
     color: var(--sub);
 }
+nav button > :last-child {
+    max-width: 100%;
+    text-align: center;
+}
 nav .navIcon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     font-size: 22px;
-    line-height: 1.1;
+    line-height: 1;
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
 }
 nav button.active {
-    background: var(--accent);
-    color: #fff;
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    font-weight: 700;
+    border-color: var(--control);
+}
+nav button:focus-visible {
+    outline-offset: 1px;
+}
+/* Exactly four Japanese glyphs plus border fit the compact 320px navigation. */
+@media (max-width: 350px) {
+    nav {
+        gap: 2px;
+        padding-inline: max(3px, env(safe-area-inset-left)) max(3px, env(safe-area-inset-right));
+    }
+    nav button {
+        font-size: .8125rem;
+    }
 }
 .card {
     background: var(--card);
     border: 1px solid var(--line);
     border-radius: var(--radius);
-    padding: 14px;
-    margin: 10px 0;
+    box-shadow: var(--shadow);
+    padding: 16px;
+    margin: 12px 0;
 }
 .card > :last-child,
 .med-label > :last-child,
 .record-state > :last-child {
     margin-bottom: 0;
 }
+.card > button:not(:first-child),
+.card > input[type='file'] + button,
+.card > select + button,
+.card > textarea + button {
+    margin-top: 8px;
+}
+/* A defensive fallback for action buttons not yet placed in an action group. */
+.card > button + button {
+    margin-inline-start: 8px;
+    max-width: calc(100% - 8px);
+}
+@media (max-width: 440px) {
+    .card:has(> button + button) > button {
+        display: block;
+        margin-inline: 0;
+        max-width: 100%;
+    }
+}
 .row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 12px;
     flex-wrap: wrap;
 }
-.row > * {
+.row > *,
+.actions > * {
     min-width: 0;
+}
+.row > h2,
+.row > h3,
+.row > p {
+    margin-bottom: 0;
 }
 .med-label {
     flex: 1 1 160px;
 }
 .med-label .muted,
 .record-state .muted {
-    font-size: 13px;
+    font-size: .875rem;
 }
 .record-state {
-    text-align: right;
+    text-align: end;
 }
 .state-label {
-    font-weight: 600;
+    font-weight: 650;
+    display: inline-block;
+    padding: 2px 8px;
+    background: var(--bg);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 6px;
 }
 .card .row + .row {
     border-top: 1px solid var(--line);
-    padding-top: 10px;
-    margin-top: 10px;
+    padding-top: 12px;
+    margin-top: 12px;
 }
 .actions {
     display: flex;
+    align-items: center;
     gap: 8px;
     flex-wrap: wrap;
     margin-top: 12px;
+}
+.actions > input[type='file'] {
+    flex-basis: 100%;
 }
 .muted,
 small {
     color: var(--sub);
 }
+.muted {
+    font-size: .875rem;
+}
+small {
+    font-size: .8125rem;
+}
 .warn {
     color: var(--warn);
 }
 .big {
-    font-size: 24px;
-    font-weight: 650;
+    font-size: 1.625rem;
+    font-weight: 700;
     font-variant-numeric: tabular-nums;
+    line-height: 1.3;
 }
 .line {
     border-top: 1px solid var(--line);
-    padding-top: 10px;
-    margin-top: 10px;
+    padding-top: 12px;
+    margin-top: 12px;
 }
 button,
 input,
@@ -198,38 +321,100 @@ textarea {
     font: inherit;
 }
 button {
-    border: 0;
-    border-radius: 8px;
+    border: 1px solid transparent;
+    border-radius: 10px;
     background: var(--accent);
     color: #fff;
     padding: 10px 14px;
     cursor: pointer;
     min-height: 44px;
+    min-width: 44px;
+    max-width: 100%;
+    font-weight: 600;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+    transition: background-color 100ms, box-shadow 100ms;
 }
 button.secondary {
     background: transparent;
     color: var(--ink);
-    border: 1px solid var(--control);
+    border-color: var(--control);
+}
+button.danger {
+    background: var(--danger);
+    color: #fff;
+}
+button.secondary.danger {
+    background: transparent;
+    color: var(--warn);
+    border-color: currentColor;
+}
+@media (hover:hover) {
+    button:not(:disabled):not(.secondary):not(.danger):not(nav button):hover {
+        box-shadow: inset 0 0 0 999px rgb(0 0 0 / 8%);
+    }
+    button.secondary:not(:disabled):hover,
+    nav button:not(:disabled):not(.active):hover {
+        background: var(--accent-soft);
+    }
 }
 button:disabled {
-    opacity: 0.45;
+    opacity: 0.48;
     cursor: not-allowed;
 }
 label {
     display: block;
-    margin: 10px 0 4px;
+    margin: 12px 0 6px;
+    color: var(--ink);
+    font-size: .9375rem;
+    font-weight: 500;
 }
 input,
 select,
 textarea {
     width: 100%;
     max-width: 100%;
+    min-width: 0;
     min-height: 44px;
     border: 1px solid var(--control);
     border-radius: 8px;
     background: var(--card);
     color: var(--ink);
-    padding: 8px;
+    font-size: 1rem;
+    padding: 8px 10px;
+}
+/* A label wrapping its field must keep the label/field gap at all font sizes. */
+label > input:not([type='checkbox']),
+label > select,
+label > textarea {
+    margin-top: 4px;
+}
+select {
+    appearance: none;
+    background-image: var(--select-arrow);
+    background-position: right 10px center;
+    background-size: 16px;
+    background-repeat: no-repeat;
+    padding-inline-end: 32px;
+}
+input[type='file'] {
+    padding: 4px;
+    font-size: .875rem;
+}
+input[type='file']::file-selector-button {
+    font: inherit;
+    color: var(--ink);
+    background: var(--accent-soft);
+    border: 1px solid var(--control);
+    border-radius: 6px;
+    min-height: 44px;
+    margin-inline-end: 8px;
+    padding: 8px 12px;
+    cursor: pointer;
+}
+input[type='file']:disabled::file-selector-button {
+    cursor: not-allowed;
 }
 label:has(input[type='checkbox']) {
     min-height: 44px;
@@ -245,8 +430,10 @@ input[type='checkbox'] {
 }
 textarea {
     min-height: 100px;
+    resize: vertical;
 }
 progress {
+    display: block;
     width: 100%;
     height: 12px;
     accent-color: var(--accent);
@@ -255,33 +442,96 @@ summary {
     cursor: pointer;
     min-height: 44px;
     padding: 10px 0;
-    color: var(--sub);
+    color: var(--accent-ink);
+    font-weight: 600;
 }
 :focus-visible {
     outline: 3px solid var(--focus);
     outline-offset: 3px;
 }
+:is(button, summary, input, select, textarea) {
+    scroll-margin-block: 8px;
+}
 dialog {
-    width: min(94vw, 650px);
+    width: min(calc(100% - 24px), 650px);
+    max-height: 85vh;
     max-height: 85dvh;
-    overflow: auto;
+    overflow: hidden;
     border: 1px solid var(--line);
     border-radius: var(--radius);
     background: var(--card);
     color: var(--ink);
-    padding: 16px;
+    padding: 0;
+    box-shadow: 0 14px 44px rgb(0 0 0 / 18%);
 }
 dialog::backdrop {
     background: #0008;
 }
+#dialogForm {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: 85vh;
+    max-height: 85dvh;
+}
+#dialogTitle {
+    flex: none;
+    max-height: 25dvh;
+    overflow-y: auto;
+    padding: 16px;
+    margin: 0;
+    border-bottom: 1px solid var(--line);
+}
+#dialogBody {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scroll-padding-block: 12px;
+    padding: 12px 16px 16px;
+}
 dialog .dialog-footer {
-    position: sticky;
-    bottom: 0;
+    flex: 0 0 auto;
+    position: relative;
     background: var(--card);
-    padding: 8px 0;
+    border-top: 1px solid var(--line);
+    padding: 12px 16px max(12px, env(safe-area-inset-bottom));
 }
 dialog .actions {
     margin-top: 0;
+    justify-content: flex-end;
+}
+dialog .actions > button {
+    flex: 1 1 84px;
+}
+@media (min-width: 500px) {
+    dialog .actions > button {
+        flex: 0 1 auto;
+        min-width: 112px;
+    }
+}
+@media (max-height: 430px) {
+    /* The whole modal becomes scrollable when the keyboard or landscape
+       leaves too little height to reserve a separate scrolling form body. */
+    dialog {
+        overflow-y: auto;
+    }
+    #dialogForm {
+        display: block;
+        max-height: none;
+    }
+    #dialogTitle {
+        max-height: none;
+        overflow: visible;
+    }
+    #dialogBody {
+        overflow: visible;
+    }
+    #dialogTitle,
+    #dialogBody,
+    dialog .dialog-footer {
+        padding-block: 8px;
+    }
 }
 #status,
 #dialogStatus {
@@ -290,26 +540,42 @@ dialog .actions {
 }
 #status:not(:empty),
 #dialogStatus:not(:empty) {
-    padding: 10px;
-    background: var(--card);
+    padding: 10px 12px;
+    background: var(--accent-soft);
+    color: var(--accent-ink);
     border: 1px solid var(--line);
     border-radius: 8px;
     margin-bottom: 10px;
 }
-body[aria-busy='true'] #status:empty:after {
-    content: '処理中…';
-    color: var(--sub);
+#status.warn:not(:empty),
+#dialogStatus.warn:not(:empty) {
+    background: var(--warn-bg);
+    color: var(--warn);
+    border-color: currentColor;
 }
+#dialogStatus:not(:empty) {
+    max-height: min(7rem, 23dvh);
+    overflow-y: auto;
+}
+/* Read/confirm actions have room even when their current section is long. */
 @media (width < 800px) {
-    #importCamera {
+    #importCamera,
+    #importLiveCamera {
         scroll-margin-block: 8px calc(var(--nav-height) + 8px + env(safe-area-inset-bottom));
     }
 }
 @media (min-width: 800px) {
+    html {
+        scroll-padding-block: 70px 16px;
+    }
     header {
+        position: sticky;
+        top: 0;
+        z-index: 6;
         height: 58px;
         display: flex;
         align-items: center;
+        gap: 16px;
         padding: 0 24px;
     }
     nav {
@@ -320,13 +586,15 @@ body[aria-busy='true'] #status:empty:after {
         border-top: 0;
         border-right: 1px solid var(--line);
         padding: 12px;
+        gap: 8px;
+        overflow-y: auto;
     }
     nav button {
         flex-direction: row;
-        font-size: 15px;
+        font-size: 1rem;
         justify-content: flex-start;
-        padding: 10px 14px;
-        gap: 12px;
+        padding: 10px 12px;
+        gap: 10px;
     }
     main {
         margin-left: max(180px, calc((100vw - 800px + 180px) / 2));
@@ -335,13 +603,86 @@ body[aria-busy='true'] #status:empty:after {
         max-width: min(800px, calc(100vw - 180px));
     }
 }
-
+/* Import is an explicit read -> review -> confirm flow. Separate supporting
+   entry methods without making them look disabled or hiding capabilities. */
+.import-heading {
+    margin-bottom: 12px;
+}
+.import-step-label {
+    font-size: 1.0625rem;
+    font-weight: 700;
+    color: var(--ink);
+    margin-bottom: 8px;
+}
+.import-primary.actions {
+    margin: 12px 0;
+}
+.import-primary > button {
+    min-width: min(100%, 200px);
+}
+.import-summary {
+    font-variant-numeric: tabular-nums;
+    font-weight: 650;
+    color: var(--ink);
+    margin-bottom: 8px;
+}
+.import-alternatives {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+}
+.import-alternatives > h3 {
+    font-size: 1rem;
+}
+.import-alternatives input[type='file'] {
+    display: block;
+}
+.import-scanner-actions {
+    margin-bottom: 8px;
+}
+.import-scanner-actions > .import-summary {
+    flex: 1 1 120px;
+    margin: 0;
+}
+.import-review {
+    margin-top: 24px;
+    margin-bottom: 12px;
+}
+.import-file-summary:not([hidden]) {
+    border-left: 3px solid var(--control);
+    padding-inline-start: 10px;
+    margin: 10px 0 0;
+}
+.import-complete {
+    border-color: var(--control);
+    background: var(--accent-soft);
+}
+@media (max-width: 440px) {
+    .import-primary > button {
+        width: 100%;
+    }
+}
+/* While camera input is active, local status is visible inside its card.
+   Retain the global live region for assistive technology without shifting
+   the video and stop control on each frame. */
+body[data-live-camera='true'] #status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    padding: 0;
+    margin: 0;
+    border: 0;
+    white-space: nowrap;
+}
 /* The stream is rendered only while an explicitly requested session is active. */
 .cameraPanel {
     margin: 12px 0;
-    padding: 10px;
+    padding: 12px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 10px;
+    background: var(--bg);
 }
 .cameraPanel video {
     display: block;
@@ -349,18 +690,40 @@ body[aria-busy='true'] #status:empty:after {
     max-height: min(45dvh, 340px);
     object-fit: contain;
     background: #101b1a;
-    border-radius: 6px;
-    margin-bottom: 8px;
+    border-radius: 8px;
+    margin-bottom: 12px;
 }
 .cameraPanel button {
     min-height: 44px;
 }
-@media (width < 800px) {
-    #importLiveCamera {
-        scroll-margin-block: 8px calc(var(--nav-height) + 8px + env(safe-area-inset-bottom));
+.test-notice {
+    font-size: .8125rem;
+    margin: .3rem 0 0;
+    color: inherit;
+    line-height: 1.5;
+    max-width: 52rem;
+}
+.license-links {
+    display: grid;
+    gap: 4px;
+    margin: 8px 0 0;
+}
+.license-links a {display:flex; align-items:center; min-height:44px; color:inherit; text-decoration:underline;}
+@media (prefers-reduced-motion: reduce) {
+    * {
+        scroll-behavior: auto !important;
+        transition-duration: 0s !important;
+        animation-duration: 0s !important;
     }
 }
-
-.test-notice {font-size:.8rem; margin:.3rem 0 0; color:inherit; line-height:1.5; max-width:52rem;}
-.license-links {display:grid; gap:4px; margin:8px 0 0;}
-.license-links a {display:flex; align-items:center; min-height:44px; color:inherit; text-decoration:underline;}
+@media (forced-colors: active) {
+    select {
+        appearance: auto;
+        background-image: none;
+        padding-inline-end: 10px;
+    }
+    nav button.active,
+    .state-label {
+        border: 2px solid Highlight;
+    }
+}

@@ -228,6 +228,13 @@ export function createBackend({ store, ownerKey, clock = () => Date.now() }) {
             try {
                 if (req.type === 'adjust' && p.expectedRevision !== loaded.revision)
                     throw new Error('他の操作で台帳が更新されました。閉じて更新し、実残数を数え直してください。');
+                // New dialogs submit the revision of the data they displayed.
+                // Retain compatibility with older clients that omit the field.
+                // The idempotency check above runs first; on a CAS miss this
+                // check runs again before any command is prepared or retried.
+                if (['schedule', 'cancelImport'].includes(req.type) &&
+                    Object.hasOwn(p, 'expectedRevision') && p.expectedRevision !== loaded.revision)
+                    throw new Error('他の操作で台帳が更新されました。最新の内容を確認して再試行してください。');
                 const basis = {};
                 if (['import', 'manual'].includes(req.type) && p.basisAt !== undefined) {
                     basis.basisAt = Core.timestamp(p.basisAt);
@@ -249,7 +256,9 @@ export function createBackend({ store, ownerKey, clock = () => Date.now() }) {
                         if (i >= p.quantities.length) throw new Error('数量が不足しています');
                         const initial = Core.units(p.quantities[i]);
                         if (!m.unit) throw new Error('単位不明：手動登録してください');
-                        lots.push({ ...m, id: req.id + '-' + i, importHash: d.hash, date: v.date,
+                        const id = req.id + '-' + i;
+                        if (Object.hasOwn(s.lots, id)) throw new Error('薬剤IDが重複しています');
+                        lots.push({ ...m, id, importHash: d.hash, date: v.date,
                             pharmacy: v.pharmacy, visitIndex: vi, initial, ...basis });
                         i++;
                     }));
@@ -268,6 +277,9 @@ export function createBackend({ store, ownerKey, clock = () => Date.now() }) {
                         original = { hash: d.hash, source: d.source, parts: d.originals };
                     }
                 } else if (req.type === 'manual') {
+                    // Request IDs and derived import lot IDs share the same lot
+                    // namespace. A fresh request must not overwrite an existing lot.
+                    if (Object.hasOwn(s.lots, req.id)) throw new Error('薬剤IDが重複しています');
                     const name = Core.text(p.name), unit = Core.text(p.unit, 30);
                     if (!name || !unit) throw new Error('名称・単位は必須です');
                     payload = { lot: {
