@@ -29,7 +29,11 @@ npm run test:security-policy
 npm run check:public
 ```
 
-ネットワーク制約のため移行ZIPにはnpm lockfile・ライブラリを同梱できていない。Node.jsと同梱npmの指定版を使用する。初回 `npm run setup` が `package-lock.json` を生成する。内容と依存先を確認してコミットする。以降は `npm ci`。Prettierの初回整形も必須。CIは未コミットlockfileを拒否し、Lint/Formatterに違反があれば失敗する。他ジョブは初回から独立して実行する。npmの直接・間接依存を固定し、通常の更新を禁止する。ランナーOS更新までは固定していない。Codespacesの初期化はdevcontainerに定義済み。Pythonは不要。ローカルChromiumがない場合はPlaywrightの管理ブラウザを使用。
+現行のリポジトリでは `package-lock.json` を追跡済み。固定版のNode.jsとnpmで `npm run setup` を実行すると、lockfileに沿って `npm ci` が実行される。既存のcheckoutではlockfileを作り直さない。移行時の旧ZIPなどlockfileのないソースから新規に構築するときだけ、`npm run setup` がlockfileを生成する。CIは未コミットlockfileを拒否し、Lint/Formatterに違反があれば失敗する。他ジョブは初回から独立して実行する。npmの直接・間接依存を固定し、通常の更新を禁止する。ランナーOS更新までは固定していない。Codespacesの初期化はdevcontainerに定義済み。Pythonは不要。ローカルChromiumがない場合はPlaywrightの管理ブラウザを使用。
+
+### 初回公開用の旧移行手順
+
+以下はまだリポジトリが存在しない旧移行時だけの手順。現行のcheckoutでは実行しない。
 
 ```bash
 git init -b main
@@ -48,7 +52,7 @@ gh repo create okusuri-gas --public --source=. --remote=origin --push
 
 | Job | 内容 |
 |---|---|
-| style | ESLint・Prettier check・追跡済みlockfile（初回生成後に合格） |
+| style | ESLint・Prettier check・追跡済みlockfileの確認 |
 | unit | Node標準テスト、TAP件数・必須ID、カバレッジ |
 | mutation | 重要ルールの対象変異検出 |
 | browser | Chromium/Firefox/WebKit matrix。全エンジンで11ケース（FirefoxではisMobileを無効化）。JSONの実行件数・失敗・skipを照合 |
@@ -62,9 +66,9 @@ Actions設定で標準hosted runnersを使用。`CI quality gate` を main の�
 
 ESLintは実行時の未定義名・構文・明白な不具合を優先。GASグローバルとブラウザグローバルを分離。PrettierはJS/埋め込みJS・CSS・設定に適用。GASテンプレートIndexと第三者QRDecoderの中身、Markdown、フィクスチャは整形対象外（既存の置換文字列と正本のバイト列を壊さないため）。
 
-## 最初のPRで行うこと
+## 変更時とリリース候補の確認
 
-1. lockfileを作成・コミット、Formatter実行、Lint修正。CIを初回実行し結果を確認する。
+1. 追跡済みlockfileを使い、Formatter、Lint、CIの結果を確認する。
 2. QRジョブが実際のZXingで成功するか確認する。失敗時は実画像・アダプタ・文字コード・連結を調査。テストを弱めない。特にShift_JIS途中分割、SAの生バイト取得を確認。混合モード/ECIは未対応。
 3. mainの全CI合格後の成果物 `ci-passed-gas-source-*` を確認し、必要なら `npm run vendor:qr` で同じバンドルを生成する。生成したQRDecoder.html・ライセンス・ハッシュは artifacts/gas-source/ に分離し、Gitにはプレースホルダーとlockfileだけをコミットする。全CI合格を別途確認する。CIが生成しただけでは既存GASへ反映済みではない。
 4. Firefox/WebKitとaxeの初回実行結果に基づき不具合修正。iPhone実機代替とはみなさない。

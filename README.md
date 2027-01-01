@@ -12,7 +12,7 @@ QR画像を取り込む場合は、下記「QR」で案内する、同一コミ�
 2. スクリプトファイル `Core` を追加し、同じソースの `src/Core.js` を貼り付ける。GAS 上の拡張子は `.gs`。
 3. HTML ファイル `Index`、`Styles`、`Client`、`QRDecoder`、`QRSupport` を追加し、同じソースの同名ファイルを貼り付ける。
 4. プロジェクト設定でマニフェスト表示を有効にして、同じソースの `src/appsscript.json` を設定する（Asia/Tokyo）。
-5. プロジェクト設定 → スクリプト プロパティに `ALLOWED_EMAILS` を追加し、自分のGoogleアカウントのメールアドレスを設定する。複数指定はカンマ区切り（例：`owner@example.com,allowed@example.com`）。未設定・空欄・不正な値は全員拒否。エディタで `setup()` を実行して権限を許可する。My Drive に専用フォルダ、台帳、原本フォルダが作成される。
+5. プロジェクト設定 → スクリプト プロパティに `ALLOWED_EMAILS` を追加し、自分のGoogleアカウントのメールアドレスを設定する。設定形式はカンマ区切りに対応するが、本人のみのデプロイでは登録した別アカウントにアクセス権は付かない。未設定・空欄・不正な値は全員拒否。エディタで `setup()` を実行して権限を許可する。My Drive に専用フォルダ、台帳、原本フォルダが作成される。
 6. ウェブアプリとしてデプロイ。実行ユーザーは自分、アクセスできるユーザーは **自分のみ**。匿名・全員公開にしない。
 7. テスト用 URL を本人端末で開き、まず `tests/fixtures/sample.csv`（架空データ）を使用。`docs/TEST_PLAN.md` の受入試験を行う。本番はテストとは別の GAS プロジェクトを使用する。
 
@@ -76,7 +76,7 @@ node tests/run-tests.js
 
 ## 公開GitHubリポジトリ・並列CI
 
-`docs/REPOSITORY.md` に移行、Codespaces、初回lockfile生成、Lint/Formatter、並列CI、QR同梱、公開時のデータ分離、受入試験の手順を記載。`AGENTS.md` はAI開発ルール。実データを公開せず、GASは引き続き本人限定。CI_READYとリリースREADYを区別する。
+`docs/REPOSITORY.md` に現行リポジトリのセットアップ、Codespaces、追跡済みlockfile、Lint/Formatter、並列CI、QR同梱、公開時のデータ分離、受入試験の手順を記載。`AGENTS.md` はAI開発ルール。実データを公開せず、GASは引き続き本人限定。CI_READYとリリースREADYを区別する。
 
 ## 依存ライブラリの脆弱性自動更新
 
@@ -84,4 +84,4 @@ node tests/run-tests.js
 
 ### 公開前・依存更新の注意
 
-`npm run check:runtime` でNode.jsとnpmの両方の固定版を照合し、初回lockfile生成後に `npm run audit` を実行する。`npm run check:public` はステージ済み内容と未追跡候補（CIではHEAD）を検査する。公開前に実医療情報がないかを目視確認する。自動マージはreviewed advisoryの独立確認と全CIの成功を要求し、判定不能は保留する。mainの `ci-passed-gas-source-*` は配布候補であり、実GASの受入試験・手動デプロイが別途必要。
+`npm run check:runtime` でNode.jsとnpmの両方の固定版を照合し、追跡済みの `package-lock.json` を使って `npm run setup` で依存を導入し、`npm run audit` を実行する。`npm run check:public` はステージ済み内容と未追跡候補（CIではHEAD）を検査する。公開前に実医療情報がないかを目視確認する。自動マージはreviewed advisoryの独立確認と全CIの成功を要求し、判定不能は保留する。mainの `ci-passed-gas-source-*` は配布候補であり、実GASの受入試験・手動デプロイが別途必要。
