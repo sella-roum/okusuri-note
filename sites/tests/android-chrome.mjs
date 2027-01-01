@@ -146,6 +146,7 @@ function parseUi(xml) {
             desc: attr('content-desc'),
             id: attr('resource-id'),
             pkg: attr('package'),
+            clazz: attr('class'),
             scrollable: attr('scrollable') === 'true',
             bounds: b?.slice(1).map(Number)
         };
@@ -154,7 +155,7 @@ function parseUi(xml) {
 function readUi() {
     const xml = adb(
         'shell',
-        'rm -f /sdcard/sites-qa-window.xml && uiautomator dump --compressed /sdcard/sites-qa-window.xml >/dev/null && cat /sdcard/sites-qa-window.xml'
+        'rm -f /sdcard/sites-qa-window.xml && uiautomator dump /sdcard/sites-qa-window.xml >/dev/null && cat /sdcard/sites-qa-window.xml'
     );
     return { xml, nodes: parseUi(xml) };
 }
@@ -244,6 +245,9 @@ async function file(name) {
         choseMediaPicker = false,
         choseBrowse = false,
         openedMediaMenu = false,
+        searchOpened = false,
+        queryTyped = false,
+        listViewChosen = false,
         scrolls = 0,
         folderOpened = false,
         rootOpened = false;
@@ -313,7 +317,16 @@ async function file(name) {
                     openedMediaMenu = true;
                     return false;
                 }
-                const exact = labeled(nativeNodes, [name]);
+                // Android DocumentsUI's real document title uses android:id/title
+                // (GridDocumentHolder/ListDocumentHolder). Exclude the search
+                // input/history text, which can equal the requested filename.
+                // https://android.googlesource.com/platform/packages/apps/DocumentsUI/+/752a86c6ca90209f808e042fa15bcf5f8fa5d07a/src/com/android/documentsui/dirlist/GridDocumentHolder.java
+                const exact = nativeNodes.find(
+                    (n) =>
+                        /documentsui/.test(n.pkg) &&
+                        /(?:^|:)id\/title$/.test(n.id) &&
+                        (n.text === name || n.desc === name)
+                );
                 if (exact && !clickedFile) {
                     console.log('Native picker: selecting ' + name);
                     nativeTap(exact);
@@ -324,7 +337,7 @@ async function file(name) {
                     const confirm = nativeNodes.find(
                         (n) =>
                             /documentsui|photopicker|mediaprovider|providers\.media/.test(n.pkg) &&
-                            /^(?:Open|Select|Done|Add)(?: \(\d+\))?$/.test(n.text || n.desc)
+                            /^(?:Open|Select|Done|Add)(?: \(\d+\))?$/i.test(n.text || n.desc)
                     );
                     if (confirm) {
                         nativeTap(confirm);
@@ -337,6 +350,59 @@ async function file(name) {
                     } catch (error) {
                         console.log('Waiting for Chrome after native picker: ' + error.message);
                     }
+                    return false;
+                }
+                // The prior observed Android DocumentsUI grid contained all
+                // nine files, but utf8.png was below the visible portion.
+                // Search by exact fixture name (observed Search resource ID)
+                // rather than depending on thumbnail count or scroll position.
+                const docNodes = nativeNodes.filter((n) => /documentsui/.test(n.pkg));
+                const searchField = docNodes.find(
+                    (n) =>
+                        n.clazz === 'android.widget.EditText' || /id\/search_src_text$/.test(n.id)
+                );
+                if (searchField && !queryTyped) {
+                    searchOpened = true;
+                    console.log('Native picker: enter filename search ' + name);
+                    nativeTap(searchField);
+                    // A later selection can reopen DocumentsUI with its prior
+                    // search retained. Clear only actual previously entered
+                    // fixture names; never guess what a hint represents.
+                    if (/^[a-z0-9_]+\.png$/i.test(searchField.text)) {
+                        adb(
+                            'shell',
+                            'input',
+                            'keyevent',
+                            '123',
+                            ...Array.from({ length: searchField.text.length }, () => '67')
+                        );
+                    }
+                    adb('shell', 'input', 'text', name);
+                    adb('shell', 'input', 'keyevent', '66');
+                    queryTyped = true;
+                    return false;
+                }
+                const inFixtureFolder =
+                    folderOpened ||
+                    docNodes.some((n) => n.text === 'sites-qr-tests' && n.id === '');
+                const search =
+                    docNodes.find((n) => /id\/option_menu_search$/.test(n.id)) ||
+                    labeled(docNodes, ['Search']);
+                if (inFixtureFolder && search && !searchOpened) {
+                    console.log('Native picker: search in fixture folder');
+                    nativeTap(search);
+                    searchOpened = true;
+                    return false;
+                }
+                // List mode is an alternate filename-preserving view, not an
+                // acceptance shortcut. Still require the exact File hash.
+                const listView =
+                    docNodes.find((n) => /id\/sub_menu_list$/.test(n.id)) ||
+                    labeled(docNodes, ['List view']);
+                if (inFixtureFolder && !searchOpened && listView && !listViewChosen) {
+                    console.log('Native picker: list view');
+                    nativeTap(listView);
+                    listViewChosen = true;
                     return false;
                 }
                 const folder = labeled(nativeNodes, ['sites-qr-tests']);
@@ -370,7 +436,8 @@ async function file(name) {
                 const list = nativeNodes.find(
                     (n) => n.scrollable && n.bounds && /documentsui/.test(n.pkg)
                 );
-                if (list && scrolls < 3) {
+                if (list && scrolls < 3 && !searchOpened) {
+                    console.log('Native picker: scroll filename list');
                     const [x1, y1, x2, y2] = list.bounds;
                     const x = Math.round((x1 + x2) / 2),
                         start = Math.round(y1 + (y2 - y1) * 0.8),
@@ -390,7 +457,7 @@ async function file(name) {
                 return false;
             },
             'native Android DocumentsUI selection of ' + name,
-            60000
+            120000
         );
     } catch (error) {
         await writeFile(new URL('native-picker-last.xml', output), lastXml);
