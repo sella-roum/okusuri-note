@@ -184,21 +184,54 @@ async function evaluate(expression, timeout = 15000) {
     if (res.exceptionDetails) throw Error('Page evaluation failed: ' + res.exceptionDetails.text);
     return res.result.value;
 }
-const button = (label) =>
-    `[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===${JSON.stringify(label)} || b.textContent.trim()===${JSON.stringify(label)})`;
-async function tap(expr) {
-    const p = await evaluate(
-        `(()=>{const b=${expr};if(!b || b.disabled)return null;b.scrollIntoView({block:'center',behavior:'instant'});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`
+// Keep executable page code literal. All selectors, labels, fixture bytes and
+// expected values cross CDP as CallArgument values, never as source text.
+async function callPage(functionDeclaration, args = [], timeout = 15000) {
+    const handle = await cdp('Runtime.evaluate', { expression: 'globalThis' }, timeout);
+    if (handle.exceptionDetails || !handle.result?.objectId) {
+        throw Error('Page global object unavailable');
+    }
+    const objectId = handle.result.objectId;
+    try {
+        const res = await cdp(
+            'Runtime.callFunctionOn',
+            {
+                objectId,
+                functionDeclaration,
+                arguments: args.map((value) => ({ value })),
+                returnByValue: true,
+                awaitPromise: true
+            },
+            timeout
+        );
+        if (res.exceptionDetails)
+            throw Error('Page evaluation failed: ' + res.exceptionDetails.text);
+        return res.result.value;
+    } finally {
+        // Do not strand remote object handles or mask a failing assertion when
+        // the original renderer has already become inaccessible.
+        try {
+            await cdp('Runtime.releaseObject', { objectId }, 3000);
+        } catch {}
+    }
+}
+const button = (label) => ({ label });
+const sel = (selector) => ({ selector });
+async function tap(target) {
+    const p = await callPage(
+        `function(target){const b=target.selector!==undefined?document.querySelector(target.selector):[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===target.label||b.textContent.trim()===target.label);if(!b || b.disabled)return null;b.scrollIntoView({block:'center',behavior:'instant'});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};}`,
+        [target]
     );
-    assert.ok(p, 'Enabled button expected: ' + expr);
+    assert.ok(p, 'Enabled button expected: ' + JSON.stringify(target));
     await cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [p] });
     await cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 }
 async function text(selector, expected) {
     await until(
         () =>
-            evaluate(
-                `document.querySelector(${JSON.stringify(selector)})?.textContent.includes(${JSON.stringify(expected)})`
+            callPage(
+                'function(selector, expected){return document.querySelector(selector)?.textContent.includes(expected);}',
+                [selector, expected]
             ),
         expected
     );
@@ -219,7 +252,6 @@ async function shot(name) {
 }
 const count = (n) => text('#page', '取り込み候補 ' + n + ' 件');
 const status = (str) => text('#status', str);
-const sel = (s) => `document.querySelector(${JSON.stringify(s)})`;
 const imageSelector = 'input[aria-label="QR画像・CSVファイル"]';
 const fixture = (name) => new URL('../../tests/fixtures/qr/' + name, import.meta.url);
 function adb(...args) {
@@ -392,8 +424,9 @@ async function pickerDiagnostics(name) {
     }
     result.chromePids = chromePid() || 'unavailable';
     try {
-        result.sessionMatches = await evaluate(
-            'window.qaSessionMarker===' + JSON.stringify(sessionMarker),
+        result.sessionMatches = await callPage(
+            'function(marker){return window.qaSessionMarker===marker;}',
+            [sessionMarker],
             3000
         );
     } catch (error) {
@@ -408,8 +441,9 @@ async function file(name) {
     assert.equal(before.sessionMatches, true, 'Android browser document must remain unchanged');
     assert.equal(before.targetCrashed, false);
     assertOriginalChromeProcess();
-    await evaluate(
-        `(()=>{window.qaSelected=null;window.qaSelectionObserved=false;document.querySelector('#status').textContent='QA native image selection pending';const input=document.querySelector(${JSON.stringify(imageSelector)});if(!input)throw Error('Image input missing');input.addEventListener('change',async event=>{const f=event.target.files[0];if(!f)return;window.qaSelectionObserved=true;const result={name:f.name,size:f.size,inputHadValue:!!input.value};const digest=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');try{const firstRead=f.arrayBuffer();result.sha256=await digest(await firstRead);}catch(e){result.readError=e.name;}result.inputClearedBeforeSecondRead=input.value==='';try{result.sha256AfterReset=await digest(await f.arrayBuffer());}catch(e){result.afterResetReadError=e.name;}try{const bitmap=await createImageBitmap(f);result.bitmap=[bitmap.width,bitmap.height];bitmap.close();}catch(e){result.bitmapError=e.name;}window.qaSelected=result;},{capture:true,once:true});return true;})()`
+    await callPage(
+        `function(selector){window.qaSelected=null;window.qaSelectionObserved=false;document.querySelector('#status').textContent='QA native image selection pending';const input=document.querySelector(selector);if(!input)throw Error('Image input missing');input.addEventListener('change',async event=>{const f=event.target.files[0];if(!f)return;window.qaSelectionObserved=true;const result={name:f.name,size:f.size,inputHadValue:!!input.value};const digest=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');try{const firstRead=f.arrayBuffer();result.sha256=await digest(await firstRead);}catch(e){result.readError=e.name;}result.inputClearedBeforeSecondRead=input.value==='';try{result.sha256AfterReset=await digest(await f.arrayBuffer());}catch(e){result.afterResetReadError=e.name;}try{const bitmap=await createImageBitmap(f);result.bitmap=[bitmap.width,bitmap.height];bitmap.close();}catch(e){result.bitmapError=e.name;}window.qaSelected=result;},{capture:true,once:true});return true;}`,
+        [imageSelector]
     );
     console.log('Open native Android picker for ' + name);
     await tap(sel(imageSelector));
@@ -568,10 +602,9 @@ async function file(name) {
                     if (tree.nodes.some((n) => n.pkg === 'com.android.chrome')) {
                         let session;
                         try {
-                            session = await evaluate(
-                                '({matches:window.qaSessionMarker===' +
-                                    JSON.stringify(sessionMarker) +
-                                    ',selected:!!window.qaSelected})',
+                            session = await callPage(
+                                'function(marker){return {matches:window.qaSessionMarker===marker,selected:!!window.qaSelected};}',
+                                [sessionMarker],
                                 3000
                             );
                         } catch (error) {
@@ -711,7 +744,9 @@ async function file(name) {
         throw error;
     }
     assert.equal(
-        await evaluate('window.qaSessionMarker===' + JSON.stringify(sessionMarker)),
+        await callPage('function(marker){return window.qaSessionMarker===marker;}', [
+            sessionMarker
+        ]),
         true,
         'Android original document must survive selection'
     );
@@ -781,8 +816,9 @@ async function stop() {
 }
 async function supplyFrame(name) {
     const data = (await readFile(fixture(name))).toString('base64');
-    await evaluate(
-        `(async()=>{const image=new Image();image.src='data:image/png;base64,${data}';await image.decode();window.qaImage=image;return true;})()`
+    await callPage(
+        'async function(data){const image=new Image();image.src="data:image/png;base64,"+data;await image.decode();window.qaImage=image;return true;}',
+        [data]
     );
 }
 async function installCanvasCamera() {
@@ -799,8 +835,9 @@ async function installCanvasCamera() {
 const liveCount = (n) => text('#liveImportProgress', '取り込み候補 ' + n + ' 件');
 async function assertLiveStream(calls) {
     assert.equal(
-        await evaluate(
-            `window.qaCameraCalls===${calls}&&document.querySelector('video').srcObject===window.qaCurrentStream&&window.qaCurrentStream.getVideoTracks().every(t=>t.readyState==='live')&&!document.querySelector('#importLiveStop').disabled`
+        await callPage(
+            "function(calls){return window.qaCameraCalls===calls&&document.querySelector('video').srcObject===window.qaCurrentStream&&window.qaCurrentStream.getVideoTracks().every(t=>t.readyState==='live')&&!document.querySelector('#importLiveStop').disabled;}",
+            [calls]
         ),
         true
     );
@@ -815,7 +852,7 @@ try {
     console.log('Android Chrome initial main process: ' + originalChromePid);
     await dismissChromeNotice();
     await text('#nav', 'お薬手帳');
-    await evaluate('window.qaSessionMarker=' + JSON.stringify(sessionMarker));
+    await callPage('function(marker){window.qaSessionMarker=marker;return true;}', [sessionMarker]);
     const info = await evaluate(
         '({ua:navigator.userAgent,secure:isSecureContext,touch:navigator.maxTouchPoints})'
     );
@@ -860,7 +897,13 @@ try {
     await file('sa_utf_8_2.png');
     await status('QR連結 1 / 2');
     await count(0);
-    assert.equal(await evaluate(button('解析・確認') + '?.disabled'), true);
+    assert.equal(
+        await callPage(
+            "function(label){return [...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===label||b.textContent.trim()===label)?.disabled;}",
+            ['解析・確認']
+        ),
+        true
+    );
     await file('sa_utf_8_2.png');
     await status('QR連結 1 / 2');
     await count(0);
