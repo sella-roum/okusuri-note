@@ -184,9 +184,28 @@ adb reverse tcp:4173 tcp:4173
 # https://developer.android.com/develop/ui/views/layout/webapps/access-local-server
 adb reverse --list >"$OUT/adb-reverse.txt"
 grep -F 'tcp:4173 tcp:4173' "$OUT/adb-reverse.txt"
-adb shell "printf 'GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n' | toybox nc -w 5 127.0.0.1 4173" >"$OUT/local-reverse-probe.txt"
-grep -Eq '^HTTP/1\.[01] 200[[:space:]]' "$OUT/local-reverse-probe.txt"
-grep -F 'お薬手帳' "$OUT/local-reverse-probe.txt"
+# Keep nc's input open briefly: immediate pipe EOF can half-close the ADB
+# reverse transport before its HTTP response arrives. HTTP/1.1 with explicit
+# close lets the server close the connection after its response. Record the
+# command's own status and stderr separately from the HTTP data.
+# https://android.googlesource.com/platform/external/toybox/+/refs/heads/main/toys/net/netcat.c
+probe_ok=false
+for attempt in 1 2 3; do
+  probe_status=0
+  adb shell "(printf 'GET / HTTP/1.1\r\nHost: 127.0.0.1:4173\r\nConnection: close\r\n\r\n'; sleep 3) | toybox nc -w 5 -W 8 127.0.0.1 4173" \
+    >"$OUT/local-reverse-probe-$attempt.txt" 2>"$OUT/local-reverse-probe-$attempt.stderr.txt" || probe_status=$?
+  cp "$OUT/local-reverse-probe-$attempt.txt" "$OUT/local-reverse-probe.txt"
+  phase "local reverse probe attempt $attempt exit $probe_status bytes $(wc -c <"$OUT/local-reverse-probe.txt")"
+  if [[ "$probe_status" == 0 ]] && grep -Eq '^HTTP/1\.[01] 200[[:space:]]' "$OUT/local-reverse-probe.txt" && grep -Fq 'お薬手帳' "$OUT/local-reverse-probe.txt"; then
+    probe_ok=true
+    break
+  fi
+  sleep 1
+done
+if [[ "$probe_ok" != true ]]; then
+  phase 'local reverse probe failed: require successful HTTP 200 and app title'
+  exit 1
+fi
 phase 'local preview HTTP verified through adb reverse (offline guest)'
 adb forward tcp:9222 localabstract:chrome_devtools_remote
 adb shell am start -W -a android.intent.action.VIEW -d 'http://127.0.0.1:4173/' -p com.android.chrome
