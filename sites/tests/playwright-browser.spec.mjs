@@ -154,6 +154,82 @@ test('multiple QR, structured append, cancellation and invalid input', async ({ 
     await expect(page.getByText('該当する在庫はありません。')).toBeVisible();
 });
 
+// New SA fixtures are fixed, independently generated matrices with an explicit
+// original-data XOR parity. Render actual PNG pixels from the stored modules;
+// neither mock QRSupport nor use ZXing results as expected payload.
+const saCases = JSON.parse(readFileSync(new URL('./sa-modes-fixtures.json', import.meta.url), 'utf8')).cases;
+async function matrixFile(page, rows, filename) {
+    expect(rows.length).toBeGreaterThanOrEqual(21);
+    expect(rows.every(row => row.length === rows.length && /^[01]+$/.test(row))).toBe(true);
+    const uri = await page.evaluate((modules) => {
+        const margin=4, scale=5, n=(modules.length+margin*2)*scale;
+        const canvas=document.createElement('canvas');
+        canvas.width=canvas.height=n;
+        const ctx=canvas.getContext('2d');
+        ctx.fillStyle='#fff';ctx.fillRect(0,0,n,n);
+        ctx.fillStyle='#000';
+        for(let y=0;y<modules.length;y++)for(let x=0;x<modules.length;x++)
+            if(modules[y][x]==='1')ctx.fillRect((x+margin)*scale,(y+margin)*scale,scale,scale);
+        return canvas.toDataURL('image/png');
+    }, rows);
+    return { name: filename, mimeType:'image/png', buffer:Buffer.from(uri.split(',')[1],'base64') };
+}
+for (const name of [
+    'numeric-only middle QR of JAHIS',
+    'mixed Kanji + alphanumeric + byte Shift_JIS JAHIS',
+    'multiple byte segments',
+    'ECI UTF-8 26',
+    'ECI Shift_JIS 20'
+]) {
+    test('SA mode regression (real PNG): '+name, async ({page,preview})=>{
+        const fixture=saCases.find(c=>c.name===name);
+        expect(fixture?.valid).toBe(true);
+        expect(fixture?.parse).toBe(true);
+        await open(page,preview);
+        await importPage(page);
+        const parts=await Promise.all(fixture.matrices.map((m,i)=>matrixFile(page,m,'sa-mixed-'+i+'.png')));
+        // Receive out of order and duplicate a non-final symbol.
+        for(let i=parts.length-1;i>=0;i--){
+            await files(page).setInputFiles(parts[i]);
+            const received=parts.length-i;
+            if(received<parts.length){
+                await expect(status(page)).toContainText('QR連結 '+received+' / '+parts.length);
+                await candidates(page,0);
+                await expect(button(page,'解析・確認')).toBeDisabled();
+                if(received===1){
+                    await files(page).setInputFiles(parts[i]);
+                    await expect(status(page)).toContainText('QR連結 1 / '+parts.length);
+                    await candidates(page,0);
+                }
+            }else{
+                await expect(status(page)).toHaveText('読み取り完了：1件');
+                await candidates(page,1);
+            }
+        }
+        // The unmodified application RPC must receive the original CSV text
+        // verbatim; preview then proves the server can parse the resulting data.
+        const request=page.waitForRequest(r=>r.url()===preview.origin+'/api/rpc'&&r.method()==='POST'&&r.postDataJSON().method==='previewImport');
+        await button(page,'解析・確認').click();
+        expect((await request).postDataJSON().args).toEqual([[fixture.text]]);
+        await expect(status(page)).toHaveText('解析完了');
+        await expect(page.getByRole('heading',{name:'JAHISTC08',exact:true})).toBeVisible();
+        await expect(button(page,'このデータを登録')).toHaveCount(1);
+    });
+}
+test('SA mode regression: invalid mixed-mode parity cannot create candidate', async({page,preview})=>{
+    const fixture=saCases.find(c=>c.name==='wrong group parity');
+    expect(fixture?.valid).toBe(false);
+    await open(page,preview);
+    await importPage(page);
+    const parts=await Promise.all(fixture.matrices.map((m,i)=>matrixFile(page,m,'sa-invalid-'+i+'.png')));
+    await files(page).setInputFiles(parts[0]);
+    await expect(status(page)).toContainText('QR連結 1 / 2');
+    await files(page).setInputFiles(parts[1]);
+    await expect(status(page)).toContainText('QR連結のパリティが一致しません');
+    await candidates(page,0);
+    await expect(button(page,'解析・確認')).toBeDisabled();
+});
+
 for (const [width, height] of [[320, 568], [390, 844], [568, 320], [844, 390]]) {
     test('viewport ' + width + 'x' + height + ': no overflow and settings-only licenses', async ({ page, preview }) => {
         await page.setViewportSize({ width, height });

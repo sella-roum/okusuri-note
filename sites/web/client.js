@@ -880,7 +880,7 @@ const zxingAvailable = () =>
     typeof window.ZXing?.RGBLuminanceSource === 'function';
 function qrModeLabel() {
     return zxingAvailable()
-        ? '同梱ZXing（単一バイトモードのQR連結対応候補）'
+        ? '同梱ZXing（対応形式のQR連結を検証）'
         : typeof window.jsQR === 'function'
           ? '同梱jsQR（QR連結非対応）'
           : 'BarcodeDetector' in window
@@ -1269,7 +1269,7 @@ function importPage(p) {
         el('h2', 'QR / CSV 取り込み'),
         muted('QR読み取り方式：' + qrModeLabel()),
         muted(
-            '画像・CSVを複数選択できます。QR画像はブラウザ内で解析し、画像は送信しません。連結QRは同じ調剤の1組ずつ読み取り、全連番と原本を確認してください。ZXing未同梱の場合は連結QRを取り込まないでください。'
+            '画像・CSVを複数選択できます。QR画像は端末内で解析します。連結QRは同じ調剤の1組ずつ読み取り、全連番と原本を確認してください。非対応形式や不明なデータは取り込めません。ZXing未同梱の場合は連結QRを取り込まないでください。'
         )
     );
     const c = card();
@@ -1465,7 +1465,7 @@ function importPage(p) {
         p.append(
             add(
                 card(),
-                el('p', '分割 ' + x.received + ' / ' + x.total + '（ID ' + x.id + '）', 'warn'),
+                el('p', 'JAHIS分割（911） ' + x.received + ' / ' + x.total + '（ID ' + x.id + '）', 'warn'),
                 ...(x.missing?.length ? [muted('不足連番：' + x.missing.join(', '))] : [])
             )
         );

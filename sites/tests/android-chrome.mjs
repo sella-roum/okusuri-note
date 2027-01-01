@@ -147,6 +147,9 @@ function parseUi(xml) {
             id: attr('resource-id'),
             pkg: attr('package'),
             clazz: attr('class'),
+            clickable: attr('clickable') === 'true',
+            enabled: attr('enabled') === 'true',
+            selected: attr('selected') === 'true' || attr('checked') === 'true',
             scrollable: attr('scrollable') === 'true',
             bounds: b?.slice(1).map(Number)
         };
@@ -173,6 +176,27 @@ function nativeTap(node) {
 }
 const labeled = (nodes, names) =>
     nodes.find((n) => names.includes(n.text) || names.includes(n.desc));
+function documentCard(nodes, title) {
+    if (!title?.bounds) return null;
+    const [tx1, ty1, tx2, ty2] = title.bounds;
+    // Observed DocumentsUI title is non-clickable; select its actual clickable
+    // item_root ancestor whose bounds contain the exact title.
+    return (
+        nodes.find(
+            (n) =>
+                n.pkg === title.pkg &&
+                /id\/item_root$/.test(n.id) &&
+                n.clickable &&
+                n.enabled &&
+                n.bounds &&
+                n.bounds[0] <= tx1 &&
+                n.bounds[1] <= ty1 &&
+                n.bounds[2] >= tx2 &&
+                n.bounds[3] >= ty2
+        ) || null
+    );
+}
+
 async function dismissChromeNotice() {
     // Only the optional in-app notification promotion seen on the fresh CI emulator.
     // Do not grant notification access or click unknown prompts.
@@ -248,6 +272,9 @@ async function file(name) {
         searchOpened = false,
         queryTyped = false,
         listViewChosen = false,
+        selectionAttempts = 0,
+        lastSelectedAt = 0,
+        stableCardBounds = '',
         scrolls = 0,
         folderOpened = false,
         rootOpened = false;
@@ -327,9 +354,20 @@ async function file(name) {
                         /(?:^|:)id\/title$/.test(n.id) &&
                         (n.text === name || n.desc === name)
                 );
-                if (exact && !clickedFile) {
-                    console.log('Native picker: selecting ' + name);
-                    nativeTap(exact);
+                const card = documentCard(nativeNodes, exact);
+                const cardBounds = card?.bounds.join(',');
+                if (card && !clickedFile) {
+                    // A new search can present a cached row during transition.
+                    // Require the same clickable card geometry on two fresh XML
+                    // snapshots before the tap.
+                    if (stableCardBounds !== cardBounds) {
+                        stableCardBounds = cardBounds;
+                        return false;
+                    }
+                    console.log('Native picker: selecting ' + name + ' by clickable item_root');
+                    nativeTap(card);
+                    selectionAttempts++;
+                    lastSelectedAt = Date.now();
                     clickedFile = true;
                     return false;
                 }
@@ -341,6 +379,34 @@ async function file(name) {
                     );
                     if (confirm) {
                         nativeTap(confirm);
+                        return false;
+                    }
+                    // If DocumentsUI remains on the same non-selected card,
+                    // the native tap did not complete. Retry only the identical
+                    // fixture card, bounded to three taps; never bypass selection.
+                    const docsForeground = tree.nodes.some((n) => /documentsui/.test(n.pkg));
+                    if (docsForeground) {
+                        if (
+                            card &&
+                            !card.selected &&
+                            selectionAttempts < 3 &&
+                            Date.now() - lastSelectedAt >= 3000
+                        ) {
+                            if (stableCardBounds !== cardBounds) {
+                                stableCardBounds = cardBounds;
+                                return false;
+                            }
+                            console.log(
+                                'Native picker: retry same clickable item_root ' +
+                                    name +
+                                    ' (attempt ' +
+                                    (selectionAttempts + 1) +
+                                    ')'
+                            );
+                            nativeTap(card);
+                            selectionAttempts++;
+                            lastSelectedAt = Date.now();
+                        }
                         return false;
                     }
                     // Only now ask Chrome whether selected File is available.

@@ -17,7 +17,7 @@
 | F01 QR/画像 | `Client.html: decodeFile/zxingRead/getDetector/importPage`。15MB/枚・最大3000万画素、画像は端末内処理／複数ファイル・多重QR探索・回転・縦横分割。カメラ撮影 input capture=environment、次を撮る。 | 同梱ZXing UMD + 元QRSupport/画像処理を再利用、外部CDN・QR APIなし。画像とCSVの分離・端末内デコード・候補数、エラー、画像選択・撮影キャンセル・フォーカス復帰。getUserMediaを新增（明示許可、環境カメラ優先、停止・再試行、1件ずつ取り込み、画面遷移／非表示／認可拒否・エラーでtrack解放）。端末カメラ画像入力代替は保持。 |
 | F02 CSV/文字列 | `decodeFile/qrText/Core.csv/assemble`。厳格UTF-8+BOM、失敗時Shift_JIS；複数ファイル、貼り付け；最大20万文字/データ、100件/バッチ。 | 同仕様、異常・文字化け・NUL・不正引用符・空入力・過大入力を拒否。QR画像同様の候補状態、個別除外・一括全クリア確認。 |
 | F03 JAHIS 911 | `Core.assemble`。14桁固有ID、2〜999分割、連番1〜総数、順不同・重複除外、一致不可の同連番や総数競合は拒否、欠損は保留。独立グループと混在時も部分確定可。 | 元Coreをそのまま再利用。読み取り済み件数・欠損連番・グループ、不正の表示。未完成グループはコミット不可。 |
-| F03b Structured Append | `QRSupport.part/createCollector`、`Client.zxingRead`。ZXingのSAメタデータ、パリティ・順番・Byte modeの純粋なバイト結合、UTF-8/Shift_JIS復元。候補外しで完了グループを除外、途中状態リセット機能。 | SAは元の限定仕様を維持。ECI/混合mode拒否、別文書の8bit parity衝突を完全識別できないため一組ずつ。非SA検出器のみではSAを完全検証したとみなさない。合成画像のバイト/分割試験と実薬局QR・端末は区別。 |
+| F03b Structured Append | `QRSupport.part/createCollector`、`Client.zxingRead`。ZXingのSAメタデータ、パリティ・順番・Byte modeの純粋なバイト結合、UTF-8/Shift_JIS復元。候補外しで完了グループを除外、途中状態リセット機能。 | Sites版では数字・英数字・バイト・漢字の複数モード、ECI 20 (Shift_JIS)・26 (UTF-8)・27/170 (ASCII、7bit) を検証して結合。明示Shift_JIS・UTF-8の同一組内混在は拒否。文字コード未指定のバイト列はUTF-8/Shift_JISを厳格復元し、両方成立して異なる結果なら拒否。非バイトモードとの境界をまたぐ不完全なコードポイントも拒否。未知・非対応形式は拒否し、JAHIS 911は別段階で検証。別文書の8bit parity衝突を完全識別できないため一組ずつ。非SA検出器のみではSAを完全検証したとみなさない。合成画像のバイト/分割試験と実薬局QR・端末は区別。 |
 | F04 解析 | `Core.parse/units/date/jahisDate/timestamp/suggest/csv/encode`。JAHISTC01〜08、出力区分1、5調剤日/11薬局/51医療機関/55医師/201薬剤/301用法、同処方・RP整合。元号と西暦、固定小数点整数5桁。 | Coreを変えず純粋domainロジックとして使用。認可後サーバで同様に再解析、不正ヘッダ/日付/数量/RP/剤形等を拒否または数量未提示。旧版すべての形式互換・元号境界すべて未検証。 |
 | F05 取込確認・登録 | `Code.previewImport/prepare_/mutate(import)/validateOriginal_`。解析分離・不正グループだけエラー。各調剤1完全文書の登録、本人・数量・基準日時確認、数量入力時確認解除。SHA-256の復元済正規化原本、dup防止、原本再検証、ロット・用法と原本保全。 | D1へのイベント＋原本同一トランザクション。サーバで完全文書再解析、プレビューhash一致、登録済み拒否、実在庫は本人入力。入力全体の業務検証が通るまでイベント保存禁止。原本画像は保存しない。 |
 | F06 お薬手帳・検索 | `Client.bookPage`, `Code.getBook/getOriginal`。調剤単位、薬剤・薬局・医療機関・日付検索、検索条件保持・遅延取得・50件ページ切替、手動登録も表示。復元済CSV出力（UTF-8）。 | 既存表示/絞込/ページング・原本hash/再構成検証、認可を維持。完全JAHISエクスポート・元バイト列保証はない（復元正規化CSV）。 |
@@ -55,7 +55,7 @@
 | ゲート | 元テスト・期待値（実装に合わせて移植し、期待値は弱めない） | Sites追加検証 |
 |---|---|---|
 | Pure Core | `tests/core.test.js`（CSV/日付/JAHIS/911/数量/予定/在庫/取消/多ロット） | Core同一性、全元テストを実移植先で実行。文字コードはブラウザ/TextDecoder側。 |
-| QR / SA | `qr-assembly.test.js`, `qr-fixture-input.test.js`, `browser-scenarios.js` (qr/structuredAppend/qrImport)、正本9画像＋SpecQR生成画像 | 同梱ZXingのversion/SHA・ライセンス、通常/回転/多重QR/UTF-8/Shift_JIS/SA元バイト一致、reverse/重複/不正/欠損/競合/parity、画像から確定/在庫/重複拒否。混合・ECI拒否。 |
+| QR / SA | `qr-assembly.test.js`, `qr-fixture-input.test.js`, `browser-scenarios.js` (qr/structuredAppend/qrImport)、正本9画像＋SpecQR生成画像 | 同梱ZXingのversion/SHA・ライセンス、通常/回転/多重QR/UTF-8/Shift_JIS/SA元バイト一致、reverse/重複/不正/欠損/競合/parity、画像から確定/在庫/重複拒否。対応混合モード・ECIは復元、未知・非対応・曖昧な文字コード・非バイト境界の不完全文字は拒否。 |
 | INV-01〜11＋05A | `core.test.js`, `server.test.js` （過剰消費、重複slot、複数ロット、undo、冪等、最新基準、復元原本不変、不正復元、キャッシュ不整合、原本破損、照会hash、stale revision） | 実Backend＋D1（または模擬D1は明確に区別）、同一操作ID同payload/異payload、複数同時操作、同時棚卸し、復元後残量/予定/原本一致、座標不明なら登録不可。旧GASのcache実装に特化した期待値は該当なしに置換理由を記録。 |
 | FAULT-01〜03 | Drive作成・Sheet書込・flush曖昧・checkpoint失敗・restore途中障害 | D1 atomic failure、CAS競合、応答失敗時同ID再試行、復元途中失敗は全ロールバック、古いrevision期待値拒否。 |
 | ACCESS-01〜05 | 全公開入口拒否→保護対象に非到達、正規化・失効、主体/設定取得失敗、認可拒否の副作用なし、許可リスト不正 | 未認証/他ユーザー/欠落header/direct API、サービスバイパス、偽装headerの扱い、Origin/CSRF・未知method、ダミーデータ入り台帳の認可拒否で非変更、認可拒否遅延応答・再読込・照会復旧。プラットフォームのowner政策も別途確認。 |
