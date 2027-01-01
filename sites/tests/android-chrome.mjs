@@ -43,11 +43,27 @@ async function target() {
     );
 }
 const tab = await target();
+const targetId = tab.split('/').at(-1);
+const sessionMarker = 'sites-android-qa-' + Date.now();
+let targetCrashed = false;
 ws = new WebSocket(tab);
 let serial = 0;
 const pending = new Map();
 ws.addEventListener('message', (event) => {
     const message = JSON.parse(event.data);
+    if (message.method === 'Inspector.targetCrashed') {
+        targetCrashed = true;
+        console.error('CDP Inspector.targetCrashed: original Android browser renderer');
+    }
+    if (message.method === 'Runtime.executionContextsCleared') {
+        console.log('CDP execution contexts cleared');
+    }
+    if (message.method === 'Page.frameNavigated' && !message.params?.frame?.parentId) {
+        console.log(
+            'CDP top-level navigation: ' +
+                String(message.params?.frame?.url || '').startsWith(origin + '/')
+        );
+    }
     if (!pending.has(message.id)) return;
     const { resolve, reject, timer } = pending.get(message.id);
     pending.delete(message.id);
@@ -74,23 +90,27 @@ await new Promise((resolve, reject) => {
         { once: true }
     );
 });
-function cdp(method, params = {}) {
+function cdp(method, params = {}, timeout = 15000) {
     return new Promise((resolve, reject) => {
         const id = ++serial;
         const timer = setTimeout(() => {
             pending.delete(id);
             reject(Error('CDP timed out: ' + method));
-        }, 15000);
+        }, timeout);
         pending.set(id, { resolve, reject, timer });
         ws.send(JSON.stringify({ id, method, params }));
     });
 }
-async function evaluate(expression) {
-    const res = await cdp('Runtime.evaluate', {
-        expression,
-        returnByValue: true,
-        awaitPromise: true
-    });
+async function evaluate(expression, timeout = 15000) {
+    const res = await cdp(
+        'Runtime.evaluate',
+        {
+            expression,
+            returnByValue: true,
+            awaitPromise: true
+        },
+        timeout
+    );
     if (res.exceptionDetails) throw Error('Page evaluation failed: ' + res.exceptionDetails.text);
     return res.result.value;
 }
@@ -258,8 +278,42 @@ async function probeDirectFile() {
         JSON.stringify({ ...result, expectedHashMatches: result.sha256 === expected }, null, 2)
     );
 }
+async function pickerDiagnostics(name) {
+    const result = { name, expectedTarget: targetId, targetCrashed };
+    try {
+        const res = await fetch('http://127.0.0.1:9222/json/list', {
+            signal: AbortSignal.timeout(3000)
+        });
+        result.targets = (await res.json())
+            .filter((t) => t.type === 'page')
+            .map((t) => ({
+                id: t.id,
+                local: t.url.startsWith(origin + '/')
+            }));
+    } catch (error) {
+        result.targetsError = error.message;
+    }
+    try {
+        result.chromePids = adb('shell', 'pidof', 'com.android.chrome').trim();
+    } catch {
+        result.chromePids = 'unavailable';
+    }
+    try {
+        result.sessionMatches = await evaluate(
+            'window.qaSessionMarker===' + JSON.stringify(sessionMarker),
+            3000
+        );
+    } catch (error) {
+        result.sessionError = error.message;
+    }
+    console.log('Native picker session diagnostic: ' + JSON.stringify(result));
+    return result;
+}
 async function file(name) {
     await dismissChromeNotice();
+    const before = await pickerDiagnostics(name);
+    assert.equal(before.sessionMatches, true, 'Android browser document must remain unchanged');
+    assert.equal(before.targetCrashed, false);
     await evaluate(
         `(()=>{window.qaSelected=null;window.qaSelectionObserved=false;document.querySelector('#status').textContent='QA native image selection pending';const input=document.querySelector(${JSON.stringify(imageSelector)});if(!input)throw Error('Image input missing');input.addEventListener('change',async event=>{const f=event.target.files[0];if(!f)return;window.qaSelectionObserved=true;const result={name:f.name,size:f.size,inputHadValue:!!input.value};const digest=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');try{const firstRead=f.arrayBuffer();result.sha256=await digest(await firstRead);}catch(e){result.readError=e.name;}result.inputClearedBeforeSecondRead=input.value==='';try{result.sha256AfterReset=await digest(await f.arrayBuffer());}catch(e){result.afterResetReadError=e.name;}try{const bitmap=await createImageBitmap(f);result.bitmap=[bitmap.width,bitmap.height];bitmap.close();}catch(e){result.bitmapError=e.name;}window.qaSelected=result;},{capture:true,once:true});return true;})()`
     );
@@ -279,6 +333,7 @@ async function file(name) {
         folderOpened = false,
         rootOpened = false;
     let lastXml = '';
+    let chromeUnavailable = 0;
     try {
         await until(
             async () => {
@@ -411,10 +466,36 @@ async function file(name) {
                     }
                     // Only now ask Chrome whether selected File is available.
                     // A background renderer may be temporarily inaccessible.
-                    try {
-                        if (await evaluate('!!window.qaSelected')) return true;
-                    } catch (error) {
-                        console.log('Waiting for Chrome after native picker: ' + error.message);
+                    if (targetCrashed)
+                        throw Error(
+                            'Android Chrome original renderer crashed during native picker'
+                        );
+                    if (tree.nodes.some((n) => n.pkg === 'com.android.chrome')) {
+                        let session;
+                        try {
+                            session = await evaluate(
+                                '({matches:window.qaSessionMarker===' +
+                                    JSON.stringify(sessionMarker) +
+                                    ',selected:!!window.qaSelected})',
+                                3000
+                            );
+                        } catch (error) {
+                            chromeUnavailable++;
+                            console.log('Waiting for Chrome after native picker: ' + error.message);
+                            if (chromeUnavailable >= 3) {
+                                throw Error(
+                                    'Original Android Chrome renderer unavailable after native picker; no session recovery attempted'
+                                );
+                            }
+                            return false;
+                        }
+                        chromeUnavailable = 0;
+                        assert.equal(
+                            session.matches,
+                            true,
+                            'Android Chrome document state was lost after native picker'
+                        );
+                        if (session.selected) return true;
                     }
                     return false;
                 }
@@ -527,8 +608,18 @@ async function file(name) {
         );
     } catch (error) {
         await writeFile(new URL('native-picker-last.xml', output), lastXml);
+        const after = await pickerDiagnostics(name);
+        await writeFile(
+            new URL('native-picker-session-failure.json', output),
+            JSON.stringify({ before, after }, null, 2)
+        );
         throw error;
     }
+    assert.equal(
+        await evaluate('window.qaSessionMarker===' + JSON.stringify(sessionMarker)),
+        true,
+        'Android original document must survive selection'
+    );
     const result = await evaluate('window.qaSelected');
     const bytes = await readFile(fixture(name));
     console.log('Native picker File/bitmap diagnostic: ' + JSON.stringify(result));
@@ -538,6 +629,15 @@ async function file(name) {
         result.sha256,
         createHash('sha256').update(bytes).digest('hex'),
         'Android picker File bytes: ' + JSON.stringify(result)
+    );
+    assert.equal(
+        result.sha256AfterReset,
+        createHash('sha256').update(bytes).digest('hex'),
+        'Android picker File bytes after input reset'
+    );
+    assert.ok(
+        result.bitmap?.every((d) => d > 0),
+        'Android picker bitmap must decode'
     );
     const diagnostic = await evaluate("document.querySelector('#status').textContent");
     console.log(
@@ -585,15 +685,38 @@ async function stop() {
     assert.equal(await evaluate("window.qaTracks.every(t=>t.readyState==='ended')"), true);
 }
 async function supplyFrame(name) {
-    const data = (
-        await readFile(new URL('../../tests/fixtures/qr/' + name, import.meta.url))
-    ).toString('base64');
-    await evaluate(`window.qaFrame='data:image/png;base64,${data}'; true`);
+    const data = (await readFile(fixture(name))).toString('base64');
+    await evaluate(
+        `(async()=>{const image=new Image();image.src='data:image/png;base64,${data}';await image.decode();window.qaImage=image;return true;})()`
+    );
 }
+async function installCanvasCamera() {
+    await evaluate(`(()=>{window.qaCameraCalls=0;
+      navigator.mediaDevices.getUserMedia=async()=>{window.qaCameraCalls++;
+        const canvas=document.createElement('canvas');canvas.width=canvas.height=512;
+        const ctx=canvas.getContext('2d');ctx.imageSmoothingEnabled=false;
+        const draw=()=>{ctx.fillStyle='#fff';ctx.fillRect(0,0,512,512);const img=window.qaImage;if(img)ctx.drawImage(img,Math.floor((512-img.naturalWidth)/2),Math.floor((512-img.naturalHeight)/2));};
+        draw();const stream=canvas.captureStream(5);const track=stream.getVideoTracks()[0];
+        window.qaTracks.push(track);window.qaCurrentStream=stream;
+        const timer=setInterval(()=>{if(track.readyState==='ended'){clearInterval(timer);return;}draw();},100);
+        return stream;};return true;})()`);
+}
+const liveCount = (n) => text('#liveImportProgress', '取り込み候補 ' + n + ' 件');
+async function assertLiveStream(calls) {
+    assert.equal(
+        await evaluate(
+            `window.qaCameraCalls===${calls}&&document.querySelector('video').srcObject===window.qaCurrentStream&&window.qaCurrentStream.getVideoTracks().every(t=>t.readyState==='live')&&!document.querySelector('#importLiveStop').disabled`
+        ),
+        true
+    );
+}
+
 try {
     await cdp('Page.enable');
     await cdp('Runtime.enable');
+    await cdp('Inspector.enable');
     await text('#nav', 'お薬手帳');
+    await evaluate('window.qaSessionMarker=' + JSON.stringify(sessionMarker));
     const info = await evaluate(
         '({ua:navigator.userAgent,secure:isSecureContext,touch:navigator.maxTouchPoints})'
     );
@@ -713,29 +836,71 @@ try {
         ),
         true
     );
+    // Continuous synthetic MediaStream: change pixels without re-opening
+    // getUserMedia or replacing the MediaStream. Optical capture is separate.
     await supplyFrame('utf8.png');
-    await evaluate(`navigator.mediaDevices.getUserMedia=async()=>{const img=new Image();img.src=window.qaFrame;await img.decode();
-      const canvas=document.createElement('canvas');canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;
-      const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0);
-      const stream=canvas.captureStream(5);const track=stream.getVideoTracks()[0];window.qaTracks.push(track);
-      const timer=setInterval(()=>{if(track.readyState==='ended'){clearInterval(timer);return;}ctx.drawImage(img,0,0);},100);
-      return stream;};true`);
+    await installCanvasCamera();
     await tap(sel('#importLiveCamera'));
-    await count(1);
-    await status('読み取り完了：1件');
-    assert.equal(await evaluate("window.qaTracks.every(t=>t.readyState==='ended')"), true);
-    await tap(sel('#importLiveCamera'));
+    await liveCount(1);
+    await assertLiveStream(1);
     await status('読み取り済みのQRです');
-    await count(1);
+    await liveCount(1);
+    await assertLiveStream(1);
     await supplyFrame('second.png');
-    await tap(sel('#importLiveCamera'));
+    await liveCount(2);
+    await assertLiveStream(1);
+    // Stopping is explicit; retain both candidates for analysis.
+    await shot('continuous-camera-two-qr');
+    await stop();
     await count(2);
-    await status('読み取り完了：2件');
-    assert.equal(await evaluate("window.qaTracks.every(t=>t.readyState==='ended')"), true);
+    await tap(button('解析・確認'));
+    await status('解析完了');
+    await text('#page', '架空錠A');
+    await text('#page', '架空錠X');
     await clearCandidates();
+    // Reverse-order Structured Append in the same stream; duplicate part
+    // neither advances nor creates a candidate. Complete before explicit stop.
+    await supplyFrame('sa_utf_8_2.png');
+    await tap(sel('#importLiveCamera'));
+    await text('#liveImportProgress', 'QR連結 1 / 2');
+    await liveCount(0);
+    await status('読み取り済みのQRです');
+    await liveCount(0);
+    await assertLiveStream(2);
+    await supplyFrame('sa_utf_8_1.png');
+    await liveCount(1);
+    await assertLiveStream(2);
+    await stop();
+    await count(1);
+    await tap(button('解析・確認'));
+    await status('解析完了');
+    await text('#page', '架空錠A');
+    await clearCandidates();
+    // Cancellation during pending getUserMedia: the late stream must be
+    // immediately released and cannot update the import candidates.
+    await evaluate(`navigator.mediaDevices.getUserMedia=()=>new Promise(resolve=>{window.qaReleaseLate=()=>{const canvas=document.createElement('canvas');canvas.width=canvas.height=32;
+       const stream=canvas.captureStream(1);window.qaTracks.push(...stream.getTracks());resolve(stream);};});true`);
+    await tap(sel('#importLiveCamera'));
+    await until(
+        () => evaluate('typeof window.qaReleaseLate==="function"'),
+        'pending camera request'
+    );
+    await tap(sel('#importLiveStop'));
+    await evaluate('window.qaReleaseLate();true');
+    await until(
+        () => evaluate("window.qaTracks.every(t=>t.readyState==='ended')"),
+        'late stream release'
+    );
+    await count(0);
+    assert.equal(
+        await evaluate(
+            "document.querySelector('.cameraPanel').hidden && !document.querySelector('#importLiveCamera').disabled"
+        ),
+        true
+    );
     await evaluate('navigator.mediaDevices.getUserMedia=window.qaNative;true');
     console.log(
-        'PASS simulated denial and deterministic canvas camera QR frames: decode, duplicate, next, auto-release'
+        'PASS simulated camera: deny, continuous independent QR and duplicate, reversed SA and duplicate, explicit stop retention/release, pending-request cancel/release'
     );
     execFileSync('adb', ['shell', 'settings', 'put', 'system', 'user_rotation', '1']);
     await until(() => evaluate('innerWidth>innerHeight'), 'landscape rotation');

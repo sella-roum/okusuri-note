@@ -14,7 +14,7 @@
 
 | ID | 既存仕様とコード根拠 | Sites 移行方法・保持すべき受入 |
 |---|---|---|
-| F01 QR/画像 | `Client.html: decodeFile/zxingRead/getDetector/importPage`。15MB/枚・最大3000万画素、画像は端末内処理／複数ファイル・多重QR探索・回転・縦横分割。カメラ撮影 input capture=environment、次を撮る。 | 同梱ZXing UMD + 元QRSupport/画像処理を再利用、外部CDN・QR APIなし。画像とCSVの分離・端末内デコード・候補数、エラー、画像選択・撮影キャンセル・フォーカス復帰。getUserMediaを新增（明示許可、環境カメラ優先、停止・再試行、1件ずつ取り込み、画面遷移／非表示／認可拒否・エラーでtrack解放）。端末カメラ画像入力代替は保持。 |
+| F01 QR/画像 | `Client.html: decodeFile/zxingRead/getDetector/importPage`。15MB/枚・最大3000万画素、画像は端末内処理／複数ファイル・多重QR探索・回転・縦横分割。カメラ撮影 input capture=environment、次を撮る。 | 同梱ZXing UMD + 元QRSupport/画像処理を再利用、外部CDN・QR APIなし。画像とCSVの分離・端末内デコード・候補数、エラー、画像選択・撮影キャンセル・フォーカス復帰。getUserMedia（明示許可、背面カメラ優先、1回の起動中に複数QRを連続取り込み、重複追加なし、手動停止→候補確認・解析、60秒新進捗なしで自動停止・候補保持、画面遷移／非表示／認可拒否／カメラ終了でtrack解放）。端末カメラ画像入力代替は保持。 |
 | F02 CSV/文字列 | `decodeFile/qrText/Core.csv/assemble`。厳格UTF-8+BOM、失敗時Shift_JIS；複数ファイル、貼り付け；最大20万文字/データ、100件/バッチ。 | 同仕様、異常・文字化け・NUL・不正引用符・空入力・過大入力を拒否。QR画像同様の候補状態、個別除外・一括全クリア確認。 |
 | F03 JAHIS 911 | `Core.assemble`。14桁固有ID、2〜999分割、連番1〜総数、順不同・重複除外、一致不可の同連番や総数競合は拒否、欠損は保留。独立グループと混在時も部分確定可。 | 元Coreをそのまま再利用。読み取り済み件数・欠損連番・グループ、不正の表示。未完成グループはコミット不可。 |
 | F03b Structured Append | `QRSupport.part/createCollector`、`Client.zxingRead`。ZXingのSAメタデータ、パリティ・順番・Byte modeの純粋なバイト結合、UTF-8/Shift_JIS復元。候補外しで完了グループを除外、途中状態リセット機能。 | Sites版では数字・英数字・バイト・漢字の複数モード、ECI 20 (Shift_JIS)・26 (UTF-8)・27/170 (ASCII、7bit) を検証して結合。明示Shift_JIS・UTF-8の同一組内混在は拒否。文字コード未指定のバイト列はUTF-8/Shift_JISを厳格復元し、両方成立して異なる結果なら拒否。非バイトモードとの境界をまたぐ不完全なコードポイントも拒否。未知・非対応形式は拒否し、JAHIS 911は別段階で検証。別文書の8bit parity衝突を完全識別できないため一組ずつ。非SA検出器のみではSAを完全検証したとみなさない。合成画像のバイト/分割試験と実薬局QR・端末は区別。 |

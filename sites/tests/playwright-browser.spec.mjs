@@ -230,6 +230,151 @@ test('SA mode regression: invalid mixed-mode parity cannot create candidate', as
     await expect(button(page,'解析・確認')).toBeDisabled();
 });
 
+test('live camera permission denial leaves file input and retry usable', async({page,preview})=>{
+    await open(page,preview);
+    await importPage(page);
+    await page.evaluate(()=>{if(navigator.mediaDevices)navigator.mediaDevices.getUserMedia=async()=>{throw new DOMException('test only','NotAllowedError');};});
+    const available=await page.evaluate(()=>!!navigator.mediaDevices?.getUserMedia);
+    // This is an actual browser capability assertion; no media API means the
+    // app must clearly disable live capture and retain the fallback.
+    if(available){
+        await page.locator('#importLiveCamera').click();
+        await expect(status(page)).toContainText('カメラの利用が拒否されました');
+        await expect(page.locator('#importLiveCamera')).toBeEnabled();
+    } else await expect(page.locator('#importLiveCamera')).toBeDisabled();
+    await expect(files(page)).toBeEnabled();
+    await candidates(page,0);
+});
+
+// A genuine browser video pipeline fed by deterministic canvas pixels. This is
+// only simulated capture; the Android harness separately calls native
+// getUserMedia on virtual hardware and physical phones remain unverified.
+test('live camera continuous scan, duplicate, SA reverse order and release (simulated stream)', async ({page,preview,browserName})=>{
+    await open(page,preview);
+    await importPage(page);
+    const supports=await page.evaluate(()=>({
+        media:!!navigator.mediaDevices,
+        canvas:typeof HTMLCanvasElement.prototype.captureStream==='function'||typeof HTMLCanvasElement.prototype.mozCaptureStream==='function',
+        generator:typeof VideoFrame==='function'&&(typeof VideoTrackGenerator==='function'||typeof MediaStreamTrackGenerator==='function')
+    }));
+    test.skip(!supports.media||(!supports.canvas&&!supports.generator),'No genuine Canvas/VideoFrame MediaStream simulation in '+browserName+'; continuous camera NOT VERIFIED in this engine');
+    const start=page.locator('#importLiveCamera'), stop=page.locator('#importLiveStop');
+    const progress=page.locator('#liveImportProgress');
+    const imageUrl=name=>'data:image/png;base64,'+readFileSync(fixture(name)).toString('base64');
+    async function frame(name){
+        await page.evaluate(async url=>{
+            const image=new Image();
+            image.src=url;await image.decode();
+            window.qaLive.image=image;
+        },imageUrl(name));
+    }
+    async function active(calls){
+        expect(await page.evaluate(n=>window.qaLive.calls===n
+            &&document.querySelector('video').srcObject===window.qaLive.stream
+            &&window.qaLive.stream.getVideoTracks().every(t=>t.readyState==='live')
+            &&!document.querySelector('#importLiveStop').disabled,calls)).toBe(true);
+    }
+    async function release(){
+        await stop.click();
+        await expect(page.locator('.cameraPanel')).toBeHidden();
+        await expect(start).toBeEnabled();
+        await expect.poll(()=>page.evaluate(()=>window.qaLive.tracks.every(t=>t.readyState==='ended'))).toBe(true);
+    }
+    async function clear(){
+        page.once('dialog',d=>d.accept());
+        await button(page,'全クリア').click();
+        await candidates(page,0);
+    }
+    await page.evaluate(()=>{
+        const qa=window.qaLive={image:null,calls:0,tracks:[],stream:null,mode:'grant',resolveLate:null};
+        navigator.mediaDevices.getUserMedia=async()=>{
+            if(qa.mode==='deny')throw new DOMException('test only','NotAllowedError');
+            qa.calls++;
+            const canvas=document.createElement('canvas');canvas.width=canvas.height=512;
+            const ctx=canvas.getContext('2d');ctx.imageSmoothingEnabled=false;
+            const draw=()=>{ctx.fillStyle='#fff';ctx.fillRect(0,0,512,512);const image=qa.image;if(image)ctx.drawImage(image,Math.floor((512-image.naturalWidth)/2),Math.floor((512-image.naturalHeight)/2));};
+            draw();
+            let stream,track,writer=null,pumping=false;
+            const capture=canvas.captureStream||canvas.mozCaptureStream;
+            if(capture){stream=capture.call(canvas,5);track=stream.getVideoTracks()[0];}
+            else {
+                // Real VideoFrame-generator fallback, not a fake video object.
+                const generator=typeof VideoTrackGenerator==='function'
+                    ? new VideoTrackGenerator() : new MediaStreamTrackGenerator({kind:'video'});
+                track=generator.track||generator;writer=generator.writable.getWriter();
+                stream=new MediaStream([track]);
+            }
+            qa.tracks.push(track);qa.stream=stream;
+            let timer;
+            const tick=async()=>{if(track.readyState==='ended'){
+                    clearInterval(timer);if(writer)void writer.close().catch(()=>{});return;
+                }
+                draw();
+                if(writer&&!pumping){pumping=true;let frame;
+                    try{frame=new VideoFrame(canvas,{timestamp:Math.round(performance.now()*1000)});await writer.write(frame);}
+                    catch(error){if(track.readyState==='live')qa.generatorError=error.name;}
+                    finally{frame?.close();pumping=false;}
+                }
+            };
+            timer=setInterval(()=>void tick(),100);void tick();
+            if(qa.mode==='pending')await new Promise(resolve=>{qa.resolveLate=resolve;});
+            return stream;
+        };
+    });
+    // Permission denial leaves rescan controls usable, without a candidate.
+    await page.evaluate(()=>{window.qaLive.mode='deny';});
+    await start.click();
+    await expect(status(page)).toContainText('カメラの利用が拒否されました');
+    await expect(start).toBeEnabled();
+    await candidates(page,0);
+    await page.evaluate(()=>{window.qaLive.mode='grant';});
+    // Two independent QR codes while holding one MediaStream.
+    await frame('utf8.png');
+    await start.click();
+    await expect(progress).toContainText('取り込み候補 1 件');
+    await active(1);
+    await expect(status(page)).toContainText('読み取り済みのQRです');
+    await expect(progress).toContainText('取り込み候補 1 件');
+    await active(1);
+    await frame('second.png');
+    await expect(progress).toContainText('取り込み候補 2 件');
+    await active(1);
+    await release();
+    await candidates(page,2);
+    const request=page.waitForRequest(r=>r.url()===preview.origin+'/api/rpc'&&r.method()==='POST'&&r.postDataJSON().method==='previewImport');
+    await button(page,'解析・確認').click();
+    expect((await request).postDataJSON().args).toEqual([[readFileSync(fixture('utf8.txt'),'utf8'),readFileSync(fixture('second.txt'),'utf8')]]);
+    await expect(status(page)).toHaveText('解析完了');
+    await expect(button(page,'このデータを登録')).toHaveCount(2);
+    await clear();
+    // Reverse-order SA, duplicate part, then complete in one new stream.
+    await frame('sa_utf_8_2.png');
+    await start.click();
+    await expect(progress).toContainText('QR連結 1 / 2');
+    await expect(progress).toContainText('取り込み候補 0 件');
+    await expect(status(page)).toContainText('読み取り済みのQRです');
+    await active(2);
+    await frame('sa_utf_8_1.png');
+    await expect(progress).toContainText('取り込み候補 1 件');
+    await active(2);
+    await release();
+    await candidates(page,1);
+    const saRequest=page.waitForRequest(r=>r.url()===preview.origin+'/api/rpc'&&r.method()==='POST'&&r.postDataJSON().method==='previewImport');
+    await button(page,'解析・確認').click();
+    expect((await saRequest).postDataJSON().args).toEqual([[readFileSync(fixture('utf8.txt'),'utf8')]]);
+    await expect(status(page)).toHaveText('解析完了');
+    await clear();
+    // Cancel while browser permission is pending does not retain a late stream.
+    await page.evaluate(()=>{window.qaLive.mode='pending';});
+    await start.click();
+    await expect.poll(()=>page.evaluate(()=>typeof window.qaLive.resolveLate==='function')).toBe(true);
+    await stop.click();
+    await page.evaluate(()=>window.qaLive.resolveLate());
+    await expect.poll(()=>page.evaluate(()=>window.qaLive.tracks.every(t=>t.readyState==='ended'))).toBe(true);
+    await expect(start).toBeEnabled();
+    await candidates(page,0);
+});
+
 for (const [width, height] of [[320, 568], [390, 844], [568, 320], [844, 390]]) {
     test('viewport ' + width + 'x' + height + ': no overflow and settings-only licenses', async ({ page, preview }) => {
         await page.setViewportSize({ width, height });

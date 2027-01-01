@@ -250,8 +250,7 @@ function setBusy(v) {
     });
 }
 async function run(fn) {
-    if (busy || accessDenied) return;
-    stopLiveCamera();
+    if (busy || accessDenied || liveCamera) return;
     setBusy(true);
     document.body.setAttribute('aria-busy', 'true');
     if ($('dialog').open) {
@@ -1147,10 +1146,35 @@ function acceptImport(values, collector = qrCollector) {
 function importProgress(sa) {
     return 'QR連結 ' + sa.received + ' / ' + sa.total + '、不足：' + sa.missing.join(', ');
 }
-// One explicit camera session per detected QR. Captured pixels and staged
-// Structured Append state remain local and are discarded on cancellation.
+// One explicit session can collect multiple QR codes. Only genuinely new
+// candidates/SA parts extend the deadline, and the camera stays on until stopped.
 let liveCamera = null;
-function stopLiveCamera(message = '', error = false) {
+function updateLiveProgress(session) {
+    if (!session.progressNode) return;
+    const progress = qrCollector.pending();
+    const message = '取り込み候補 ' + sources.length + ' 件' +
+        (progress ? ' ／ ' + importProgress(progress) : '');
+    if (session.progressNode.textContent !== message) session.progressNode.textContent = message;
+}
+function liveStatus(session, message, error = false) {
+    // Avoid repeating aria-live notifications for the same code/error in every frame.
+    if (session.lastMessage === message && session.lastError === error) return;
+    session.lastMessage = message;
+    session.lastError = error;
+    status(message, error);
+    if (session.messageNode) {
+        session.messageNode.textContent = message;
+        session.messageNode.className = error ? 'warn' : 'muted';
+    }
+}
+function armLiveDeadline(session) {
+    clearTimeout(session.deadline);
+    session.deadline = setTimeout(() => {
+        if (liveCamera === session)
+            stopLiveCamera('時間内に新しいQRを読み取れませんでした。読み取った候補は保持しています。再試行または撮影済み画像を追加してください。', true, true);
+    }, 60000);
+}
+function stopLiveCamera(message = '', error = false, refreshView = false) {
     const session = liveCamera;
     if (!session) return;
     liveCamera = null; // Invalidate any permission/decode promise still pending.
@@ -1162,12 +1186,17 @@ function stopLiveCamera(message = '', error = false) {
     session.video.pause();
     session.video.srcObject = null;
     session.canvas.width = session.canvas.height = 0;
+    const restoreFocus = session.panel.contains(document.activeElement);
     session.panel.hidden = true;
+    for (const [control, disabled] of session.lockedControls) control.disabled = disabled;
+    if (session.draftArea) session.draftArea.hidden = false;
     session.start.disabled = busy || !window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !zxingAvailable();
     session.stop.disabled = true;
-    if (message && !accessDenied && page === '取り込み') {
-        status(message, error);
-        if (session.panel.contains(document.activeElement)) session.start.focus({ preventScroll: true });
+    if (!accessDenied && page === '取り込み') {
+        if (refreshView) render(); // liveCamera is null; render will not stop again.
+        if (message) status(message, error);
+        if (restoreFocus && !document.hidden)
+            (refreshView ? $('importLiveCamera') : session.start)?.focus({ preventScroll: true });
     }
 }
 function cameraError(e) {
@@ -1190,54 +1219,63 @@ async function scanLiveFrame(session) {
             const ctx = session.canvas.getContext('2d', { willReadFrequently: true });
             ctx.drawImage(session.video, 0, 0, session.canvas.width, session.canvas.height);
             const staged = qrCollector.fork();
-            const hit = await zxingRead(
-                session.reader, ctx.getImageData(0, 0, session.canvas.width, session.canvas.height), staged
-            );
-            if (liveCamera !== session || accessDenied) return;
-            if (hit) {
-                if (hit.value === '') throw Error('QRの内容が空です');
-                const before = JSON.stringify(qrCollector.pending());
-                const count = sources.length;
-                acceptImport(hit.value ? [hit.value] : [], staged);
-                const progress = qrCollector.pending();
-                const unchanged = before === JSON.stringify(progress) && count === sources.length;
-                stopLiveCamera();
-                render();
-                status(unchanged
-                    ? '読み取り済みのQRです。次のコードを選んでください。'
-                    : progress
-                      ? importProgress(progress) + '。次のコードを読み取ってください。'
-                      : '読み取り完了：' + sources.length + '件。解析・確認へ進めます。');
-                $('importLiveCamera')?.focus({ preventScroll: true });
-                $('importLiveCamera')?.scrollIntoView({ block: 'nearest' });
-                return;
+            try {
+                const hit = await zxingRead(
+                    session.reader, ctx.getImageData(0, 0, session.canvas.width, session.canvas.height), staged
+                );
+                if (liveCamera !== session || accessDenied) return;
+                if (hit) {
+                    if (hit.value === '') throw Error('QRの内容が空です');
+                    const before = JSON.stringify(qrCollector.pending());
+                    const count = sources.length;
+                    acceptImport(hit.value ? [hit.value] : [], staged);
+                    const progress = qrCollector.pending();
+                    const unchanged = before === JSON.stringify(progress) && count === sources.length;
+                    if (!unchanged) armLiveDeadline(session);
+                    updateLiveProgress(session);
+                    liveStatus(session, unchanged
+                        ? '読み取り済みのQRです。次のQRを映してください。'
+                        : progress
+                          ? importProgress(progress) + '。次のQRを映してください。'
+                          : '読み取り完了：' + sources.length + '件。続けて次のQRを映してください。');
+                }
+            } catch (error) {
+                // Reject only the attempted frame. Its staged collector was not
+                // accepted; prior candidates/SA parts and the stream are retained.
+                if (liveCamera !== session || accessDenied) return;
+                liveStatus(session, '読み取りエラー：' + error.message + '。別のQRを映すかカメラを停止してください。', true);
             }
         }
         if (liveCamera === session) session.timer = setTimeout(() => scanLiveFrame(session), 450);
-    } catch (error) {
-        if (liveCamera === session) stopLiveCamera('読み取りエラー：' + error.message, true);
+    } catch (_) {
+        // Fatal canvas/stream failure, unlike a rejected QR payload.
+        if (liveCamera === session)
+            stopLiveCamera('カメラ映像を処理できません。再試行または撮影済み画像を追加してください。', true, true);
     }
 }
-async function startLiveCamera(panel, video, start, stop) {
-    if (liveCamera || busy || accessDenied || page !== '取り込み') return;
+async function startLiveCamera(panel, video, start, stop, progressNode, draftArea, otherControls = [], messageNode) {
+    if (liveCamera || busy || accessDenied || document.hidden || page !== '取り込み') return;
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !zxingAvailable()) {
         status('ライブカメラを利用できません。撮影ボタンまたは撮影済み画像・CSVを使用してください。', true);
         return;
     }
+    const lockedControls = [...otherControls, ...(draftArea ? draftArea.querySelectorAll('button,input,textarea,select') : [])]
+        .map(control => [control, control.disabled]);
     const session = {
-        panel, video, start, stop, canvas: document.createElement('canvas'),
-        reader: new window.ZXing.QRCodeReader(), stream: null, timer: null, deadline: null
+        panel, video, start, stop, progressNode, draftArea, lockedControls, messageNode,
+        canvas: document.createElement('canvas'), reader: new window.ZXing.QRCodeReader(),
+        stream: null, timer: null, deadline: null, lastMessage: null, lastError: false
     };
     liveCamera = session;
+    for (const [control] of lockedControls) control.disabled = true;
+    if (draftArea) draftArea.hidden = true;
     panel.hidden = false;
     start.disabled = true;
     stop.disabled = false;
-    status('背面カメラの起動を待っています。');
+    updateLiveProgress(session);
+    liveStatus(session, '背面カメラの起動を待っています。');
     // Stop even if a permission prompt or playback never completes.
-    session.deadline = setTimeout(() => {
-        if (liveCamera === session)
-            stopLiveCamera('時間内に読み取れませんでした。再試行または撮影済み画像を追加してください。', true);
-    }, 60000);
+    armLiveDeadline(session);
     try {
         const stream = await navigator.mediaDevices.getUserMedia({
             audio: false,
@@ -1245,23 +1283,25 @@ async function startLiveCamera(panel, video, start, stop) {
         });
         if (liveCamera !== session || accessDenied || document.hidden || page !== '取り込み') {
             stream.getTracks().forEach((track) => track.stop());
-            if (liveCamera === session) stopLiveCamera();
+            if (liveCamera === session) stopLiveCamera('', false, true);
             return;
         }
         session.stream = stream;
         for (const track of stream.getVideoTracks()) {
             track.addEventListener('ended', () => {
                 if (liveCamera === session)
-                    stopLiveCamera('カメラが停止しました。再試行または撮影済み画像を追加してください。', true);
+                    stopLiveCamera('カメラが停止しました。読み取った候補は保持しています。再試行または撮影済み画像を追加してください。', true, true);
             });
         }
         video.srcObject = stream;
         await video.play();
         if (liveCamera !== session) return;
-        status('QRコードを映してください。1件検出したらカメラを停止します。');
+        // Permission/playback and active-scan deadlines are separate.
+        armLiveDeadline(session);
+        liveStatus(session, 'QRコードを映してください。続けて読み取れます。');
         scanLiveFrame(session);
     } catch (error) {
-        if (liveCamera === session) stopLiveCamera(cameraError(error), true);
+        if (liveCamera === session) stopLiveCamera(cameraError(error), true, true);
     }
 }
 function importPage(p) {
@@ -1273,6 +1313,9 @@ function importPage(p) {
         )
     );
     const c = card();
+    const draftArea = el('div');
+    const draftCard = card();
+    draftArea.append(draftCard);
     const f = el('input');
     f.type = 'file';
     f.multiple = true;
@@ -1284,7 +1327,7 @@ function importPage(p) {
     camera.setAttribute('capture', 'environment');
     camera.hidden = true;
     const shoot = button(sources.length || qrCollector.pending() ? '次を撮る' : 'QRを撮る', () => {
-        stopLiveCamera();
+        if (liveCamera) return;
         camera.click();
     });
     shoot.id = 'importCamera';
@@ -1299,17 +1342,24 @@ function importPage(p) {
     video.setAttribute('aria-label', 'QR読み取り用カメラ映像');
     video.setAttribute('playsinline', '');
     video.setAttribute('muted', '');
+    const liveProgress = muted('');
+    liveProgress.id = 'liveImportProgress';
+    liveProgress.setAttribute('aria-live', 'polite');
+    const liveNotice = muted('');
+    liveNotice.id = 'liveImportStatus';
+    // The page-level status already announces these messages to screen readers.
+    liveNotice.setAttribute('aria-hidden', 'true');
     const liveStart = button(sources.length || qrCollector.pending() ? '次のQRを映す' : 'ライブカメラで読む', () =>
-        startLiveCamera(livePanel, video, liveStart, liveStop)
+        startLiveCamera(livePanel, video, liveStart, liveStop, liveProgress, draftArea, [shoot, f, camera], liveNotice)
     );
     liveStart.id = 'importLiveCamera';
     const liveStop = button('カメラを停止', () => {
-        stopLiveCamera('カメラを停止しました。読み取った候補は保持しています。');
-        liveStart.focus();
+        stopLiveCamera('カメラを停止しました。読み取った候補は保持しています。', false, true);
+        $('importLiveCamera')?.focus({ preventScroll: true });
     }, true);
     liveStop.id = 'importLiveStop';
     liveStop.disabled = true;
-    livePanel.append(video, muted('QR全体と周囲の余白が見えるように映してください。'), liveStop);
+    livePanel.append(video, liveProgress, liveNotice, muted('QR全体を映し、読み取り後は次のQRに移してください。解析・確認や画像追加の前にカメラを停止してください。'), liveStop);
     const liveAvailable = window.isSecureContext && !!navigator.mediaDevices?.getUserMedia && zxingAvailable();
     liveStart.disabled = !liveAvailable;
     c.append(
@@ -1317,12 +1367,11 @@ function importPage(p) {
         livePanel,
         camera,
         muted(liveAvailable
-            ? 'QRを映す方法と、端末のカメラで1枚ずつ撮る方法があります。開かない場合は撮影済み画像を追加してください。'
+            ? 'QRを連続して映す方法と、端末のカメラで1枚ずつ撮る方法があります。開かない場合は撮影済み画像を追加してください。'
             : 'ライブカメラが利用できない環境です。QRを撮る、撮影済み画像、CSV・文字列の追加を利用できます。')
     );
-    f.addEventListener('click', () => stopLiveCamera());
     const readSelection = async (input) => {
-        stopLiveCamera();
+        if (liveCamera) return;
         const files = Array.from(input.files);
         if (!files.length || busy || accessDenied) return;
         input.value = '';
@@ -1359,9 +1408,10 @@ function importPage(p) {
     };
     f.onchange = () => readSelection(f);
     camera.onchange = () => readSelection(camera);
-    const paste = field(c, 'QRの内容またはCSVを貼り付け', pasteDraft, 'textarea', false);
-    c.append(
+    const paste = field(draftCard, 'QRの内容またはCSVを貼り付け', pasteDraft, 'textarea', false);
+    draftCard.append(
         button('文字列を追加', () => {
+            if (liveCamera) return;
             if (paste.value.trim()) {
                 if (sources.includes(paste.value)) {
                     status('追加済みのデータです');
@@ -1379,14 +1429,15 @@ function importPage(p) {
             }
         })
     );
-    c.append(muted('取り込み候補 ' + sources.length + ' 件'));
+    draftCard.append(muted('取り込み候補 ' + sources.length + ' 件'));
     const sa = qrCollector.pending();
-    if (sa) c.append(el('p', importProgress(sa), 'warn'));
+    if (sa) draftCard.append(el('p', importProgress(sa), 'warn'));
     if (qrCollector.hasState())
-        c.append(
+        draftCard.append(
             button(
                 'QR連結の読み取り状態をリセット',
                 () => {
+                    if (liveCamera) return;
                     if (qrCollector.pending()) invalidateImportPreview();
                     qrCollector.reset();
                     status('');
@@ -1402,6 +1453,7 @@ function importPage(p) {
             button(
                 '除外',
                 () => {
+                    if (liveCamera) return;
                     qrCollector.exclude(sources[i]);
                     sources.splice(i, 1);
                     invalidateImportPreview();
@@ -1411,7 +1463,7 @@ function importPage(p) {
                 true
             )
         );
-        c.append(r);
+        draftCard.append(r);
     });
     const analyze = button('解析・確認', () =>
         run(async () => {
@@ -1428,7 +1480,7 @@ function importPage(p) {
     const clear = button(
         '全クリア',
         () => {
-            if (!hasDraft() || !window.confirm('入力中の内容と取り込み候補をすべて消去しますか？'))
+            if (liveCamera || !hasDraft() || !window.confirm('入力中の内容と取り込み候補をすべて消去しますか？'))
                 return;
             sources = [];
             preview = null;
@@ -1442,16 +1494,17 @@ function importPage(p) {
     );
     clear.disabled = !hasDraft();
     paste.oninput = () => {
+        if (liveCamera) return;
         pasteDraft = paste.value;
         clear.disabled = !hasDraft();
     };
-    c.append(add(el('div', undefined, 'actions'), analyze, clear));
-    p.append(c);
+    draftCard.append(add(el('div', undefined, 'actions'), analyze, clear));
+    p.append(c, draftArea);
     if (!preview) return;
     const duplicateCount = preview.documents.filter((d) => d.duplicate).length;
-    if (duplicateCount) p.append(muted('登録済み・完了：' + duplicateCount + '件'));
+    if (duplicateCount) draftArea.append(muted('登録済み・完了：' + duplicateCount + '件'));
     for (const err of preview.errors || [])
-        p.append(
+        draftArea.append(
             add(
                 card(),
                 el(
@@ -1462,7 +1515,7 @@ function importPage(p) {
             )
         );
     for (const x of preview.pending)
-        p.append(
+        draftArea.append(
             add(
                 card(),
                 el('p', 'JAHIS分割（911） ' + x.received + ' / ' + x.total + '（ID ' + x.id + '）', 'warn'),
@@ -1479,8 +1532,8 @@ function importPage(p) {
                     muted(d.visits.map((v) => v.date + ' ' + v.pharmacy).join(' / '))
                 );
                 for (const l of registered)
-                    c.append(button(l.name + ' の服薬予定を設定', () => scheduleEdit(l), true));
-                p.append(c);
+                    c.append(button(l.name + ' の服薬予定を設定', () => { if (!liveCamera) scheduleEdit(l); }, true));
+                draftArea.append(c);
             }
             continue;
         }
@@ -1493,6 +1546,7 @@ function importPage(p) {
         const basisInput = field(box, '実在庫の基準日時（日本時間）', basisAt, 'datetime-local');
         draft.basisAt = basisAt;
         basisInput.oninput = () => {
+            if (liveCamera) return;
             draft.basisAt = basisInput.value;
             draft.confirmed = confirmed.checked = false;
         };
@@ -1524,6 +1578,7 @@ function importPage(p) {
                 const index = qs.length;
                 if (draft.quantities[index] !== undefined) q.value = draft.quantities[index];
                 q.oninput = () => {
+                    if (liveCamera) return;
                     draft.quantities[index] = q.value;
                     draft.confirmed = confirmed.checked = false;
                 };
@@ -1535,6 +1590,7 @@ function importPage(p) {
         confirmed.type = 'checkbox';
         confirmed.checked = draft.confirmed;
         confirmed.onchange = () => {
+            if (liveCamera) return;
             draft.confirmed = confirmed.checked;
         };
         const label = el('label', ' 調剤量・実残数・本人のデータであることを確認した');
@@ -1547,7 +1603,7 @@ function importPage(p) {
         );
         let pendingReq = null;
         const b = button('このデータを登録', () => {
-            if (busy) return;
+            if (busy || liveCamera) return;
             if (
                 !confirmed.checked ||
                 !basisInput.reportValidity() ||
@@ -1574,7 +1630,7 @@ function importPage(p) {
         });
         b.disabled = d.duplicate;
         box.append(b);
-        p.append(box);
+        draftArea.append(box);
     }
 }
 function manual() {
@@ -2222,10 +2278,10 @@ async function refresh() {
 }
 window.addEventListener('focus', refresh);
 document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopLiveCamera();
+    if (document.hidden) stopLiveCamera('カメラを停止しました。読み取った候補は保持しています。', false, true);
     refresh();
 });
-window.addEventListener('pagehide', () => stopLiveCamera());
+window.addEventListener('pagehide', () => stopLiveCamera('', false, true));
 setInterval(() => {
     if (data.today && nowLocal().slice(0, 10) !== data.today) refresh();
 }, 60000);

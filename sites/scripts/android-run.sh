@@ -125,5 +125,10 @@ done
 adb shell content query --uri content://media/external/images/media --projection _display_name:relative_path >>"$OUT/media-index.txt" 2>&1 || echo 'MediaStore query unavailable; DocumentsUI still required' >>"$OUT/media-index.txt"
 if ! node tests/android-chrome.mjs 2>&1 | tee "$OUT/results.txt"; then
   adb exec-out screencap -p >"$OUT/failure-screen.png" || true
+  # Disposable dummy emulator only: capture process death / activity routing /
+  # renderer crash context, not full device logs. No session reinitialization.
+  timeout 15 adb logcat -d -v threadtime -s ActivityManager ActivityTaskManager lmkd chromium AndroidRuntime DEBUG >"$OUT/chrome-failure-logcat.txt" 2>&1 || true
+  timeout 10 adb shell dumpsys meminfo com.android.chrome >"$OUT/chrome-failure-meminfo.txt" 2>&1 || true
+  timeout 10 adb shell pidof com.android.chrome >"$OUT/chrome-failure-pids.txt" 2>&1 || true
   exit 1
 fi

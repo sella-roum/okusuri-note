@@ -14,7 +14,11 @@ function deferred() {
 }
 function setup(fetcher = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, result: [] }) })) {
     const events = new Map(), nodes = new Map(), timers = new Map();
-    let timerId = 0, cleared = false;
+    let timerId = 0, cleared = false, now = Date.now();
+    class ClockDate extends Date {
+        constructor(...args) { super(...(args.length ? args : [now])); }
+        static now() { return now; }
+    }
     const node = () => ({
         addEventListener() {}, replaceChildren() {},
         focus() {}, scrollIntoView() {},
@@ -39,16 +43,17 @@ function setup(fetcher = async () => ({ ok: true, status: 200, json: async () =>
     const window = {
         isSecureContext: true,
         ZXing: { QRCodeReader: class {}, RGBLuminanceSource: class {} },
-        addEventListener(n, f) { events.set(n, f); }
+        addEventListener(n, f) { events.set(n, f); },
+        scrollTo() {}
     };
     const navigator = { mediaDevices: { getUserMedia: async () => { throw Error('set stub'); } } };
     const ctx = vm.createContext({
         document, window, navigator,
         fetch: fetcher, TextDecoder, TextEncoder, Uint8Array, Uint8ClampedArray,
         setInterval: () => 0,
-        setTimeout(f) { timers.set(++timerId, f); return timerId; },
+        setTimeout(f, delay = 0) { timers.set(++timerId, { f, at: now + Number(delay) }); return timerId; },
         clearTimeout(id) { timers.delete(id); },
-        Date, JSON,
+        Date: ClockDate, JSON,
         localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     });
     assert.ok(source.endsWith('initialize();\n'));
@@ -61,14 +66,39 @@ function setup(fetcher = async () => ({ ok: true, status: 200, json: async () =>
         pause() {}, async play() {} };
     const cameraStart = { disabled: false, focus() {} };
     const cameraStop = { disabled: true };
-    Object.assign(ctx, { cameraPanel, cameraVideo, cameraStart, cameraStop });
+    const progressNode = { textContent: '' }, draftControls = [{ disabled: false }, { disabled: true }];
+    const draftArea = { hidden: false, querySelectorAll: () => draftControls };
+    const otherControls = [{ disabled: false }, { disabled: true }];
+    Object.assign(ctx, { cameraPanel, cameraVideo, cameraStart, cameraStop, progressNode, draftArea, otherControls });
     ev(`page = '取り込み'; ready = false; globalThis.lastStatus = []; status = (text, error) => lastStatus.push({text, error}); render = () => { stopLiveCamera(); };`);
     const start = () => ev('startLiveCamera(cameraPanel, cameraVideo, cameraStart, cameraStop)');
+    const startWithControls = () => ev('startLiveCamera(cameraPanel, cameraVideo, cameraStart, cameraStop, progressNode, draftArea, otherControls)');
     const makeStream = () => {
         const track = { stopped: 0, stop() { this.stopped++; }, addEventListener(n, f) { this[n] = f; } };
         return { track, getTracks: () => [track], getVideoTracks: () => [track] };
     };
-    return { ctx, ev, events, timers, cameraPanel, cameraVideo, cameraStart, cameraStop, start, makeStream, get cleared() { return cleared; } };
+    const settle = () => new Promise(r => setImmediate(r));
+    const advance = async (ms) => {
+        const end = now + ms;
+        for (let attempts = 0; ; attempts++) {
+            assert.ok(attempts < 2000, 'timer scheduler failed to progress');
+            const due = [...timers].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+            if (!due) break;
+            now = due[1].at;
+            timers.delete(due[0]);
+            // Do not await a pending permission/decode; timers must still run.
+            due[1].f();
+            await settle();
+        }
+        now = end;
+        await settle();
+    };
+    const nextFrame = async () => {
+        const due = [...timers].filter(([, t]) => t.at < now + 60000).sort((a, b) => a[1].at - b[1].at)[0];
+        assert.ok(due, 'continuous scan needs a next frame timer');
+        await advance(due[1].at - now);
+    };
+    return { ctx, ev, events, timers, cameraPanel, cameraVideo, cameraStart, cameraStop, start, startWithControls, progressNode, draftArea, draftControls, otherControls, makeStream, settle, advance, nextFrame, get cleared() { return cleared; } };
 }
 test('HTML uses local external scripts and responsive viewport, no GAS include or inline handlers', () => {
     assert.match(html, /<meta name="viewport"/);
@@ -159,11 +189,12 @@ test('permission promise arriving after cancel/navigation is released and cannot
     assert.equal(h.ev('liveCamera'),null);
 });
 test('hide, pagehide and track ended release active camera', async ()=>{
-    for (const mode of ['visibilitychange','pagehide','ended']) {
+    for (const mode of ['visibilitychange','pagehide','ended','navigate']) {
         const h=setup(), stream=h.makeStream();
         h.ctx.navigator.mediaDevices.getUserMedia=async()=>stream;
         await h.start();
         if (mode==='ended') stream.track.ended();
+        else if (mode==='navigate') h.ev("navigate('在庫')");
         else {
             if (mode==='visibilitychange') h.ctx.document.hidden=true;
             h.events.get(mode)();
@@ -172,46 +203,174 @@ test('hide, pagehide and track ended release active camera', async ()=>{
         assert.equal(h.ev('liveCamera'),null);
     }
 });
-test('one hit commits staged QR then closes camera; repeated code does not duplicate source', async()=>{
-    const h=setup();
-    const data='JAHISTC08,1\n5,20270101';
-    h.ctx.hitText=data;
+test('continuous camera adds independent QR codes in one stream and ignores repeated code', async()=>{
+    const h=setup(), stream=h.makeStream();
+    const first='JAHISTC08,1\n5,20270101', second='JAHISTC08,1\n5,20270102';
+    let requests=0;
+    h.ctx.hitText=first;
     h.ev("zxingRead = async (_r,_p,collector) => ({value: collector.add({text:hitText})});");
     h.cameraVideo.readyState=2;
-    let stream=h.makeStream();
-    h.ctx.navigator.mediaDevices.getUserMedia=async()=>stream;
+    h.ctx.navigator.mediaDevices.getUserMedia=async()=>{requests++;return stream;};
     await h.start();
-    await new Promise(r=>setImmediate(r));
+    await h.settle();
     assert.equal(h.ev('sources.length'),1);
-    assert.equal(h.ev('sources[0]'),data);
-    assert.equal(stream.track.stopped,1);
-    stream=h.makeStream();
-    await h.start();
-    await new Promise(r=>setImmediate(r));
+    assert.equal(h.ev('sources[0]'),first);
+    assert.equal(stream.track.stopped,0);
+    assert.equal(h.cameraPanel.hidden,false);
+    const active=h.ev('liveCamera');
+    await h.nextFrame();
     assert.equal(h.ev('sources.length'),1);
+    assert.equal(h.ev('liveCamera'),active);
     assert.match(h.ev('lastStatus.at(-1).text'),/読み取り済み/);
+    h.ctx.hitText=second;
+    await h.nextFrame();
+    assert.equal(h.ev('sources.length'),2);
+    assert.equal(h.ev('sources[1]'),second);
+    assert.equal(h.ev('liveCamera'),active);
+    assert.equal(requests,1);
+    h.ev('stopLiveCamera()');
     assert.equal(stream.track.stopped,1);
+    assert.equal(h.timers.size,0);
+    assert.equal(h.ev('sources.length'),2);
 });
-test('delayed decoder cannot commit after cancel; invalid hit does not mutate source', async()=>{
+test('camera permission and playback timeout, late stream is released', async()=>{
+    const h=setup(), d=deferred(), stream=h.makeStream();
+    h.ctx.navigator.mediaDevices.getUserMedia=()=>d.promise;
+    const pending=h.start();
+    await h.advance(59999);
+    assert.ok(h.ev('liveCamera'));
+    await h.advance(1);
+    assert.equal(h.ev('liveCamera'),null);
+    assert.equal(h.cameraPanel.hidden,true);
+    assert.equal(h.cameraStart.disabled,false);
+    assert.match(h.ev('lastStatus.at(-1).text'),/時間|タイムアウト/);
+    d.resolve(stream);
+    await pending;
+    assert.equal(stream.track.stopped,1);
+    assert.equal(h.cameraVideo.srcObject,null);
+    assert.equal(h.timers.size,0);
+    const next=setup(), late=deferred(), nextStream=next.makeStream();
+    next.ctx.navigator.mediaDevices.getUserMedia=async()=>nextStream;
+    next.cameraVideo.play=()=>late.promise;
+    const play=next.start();
+    await next.settle();
+    await next.advance(60000);
+    assert.equal(next.ev('liveCamera'),null);
+    assert.equal(nextStream.track.stopped,1);
+    late.resolve();
+    await play;
+    assert.equal(next.cameraVideo.srcObject,null);
+    assert.equal(next.timers.size,0);
+});
+test('no-progress timer survives repeated frames, only new data extends 60 seconds', async()=>{
+    const h=setup(), stream=h.makeStream();
+    h.cameraVideo.readyState=2;
+    h.ctx.hitText='JAHISTC08,1\n5,20270101';
+    h.ctx.navigator.mediaDevices.getUserMedia=async()=>stream;
+    h.ev("zxingRead = async (_r,_p,collector) => ({value: collector.add({text:hitText})});");
+    await h.start(); await h.settle();
+    await h.advance(30000);
+    assert.equal(h.ev('sources.length'),1);
+    assert.ok(h.ev('liveCamera'));
+    h.ctx.hitText='JAHISTC08,1\n5,20270102';
+    await h.nextFrame();
+    assert.equal(h.ev('sources.length'),2);
+    // A new QR extended the previous 60 second limit; the duplicate frames do not.
+    await h.advance(30000);
+    assert.ok(h.ev('liveCamera'));
+    await h.advance(30000);
+    assert.equal(h.ev('liveCamera'),null);
+    assert.equal(stream.track.stopped,1);
+    assert.equal(h.ev('sources.length'),2);
+    assert.equal(h.timers.size,0);
+});
+test('no decoded QR reaches timeout and leaves previously staged data untouched', async()=>{
+    const h=setup(), stream=h.makeStream();
+    h.ev("sources.push('existing'); zxingRead = async () => null;");
+    h.cameraVideo.readyState=2;
+    h.ctx.navigator.mediaDevices.getUserMedia=async()=>stream;
+    await h.start(); await h.settle();
+    await h.advance(60000);
+    assert.equal(h.ev('liveCamera'),null);
+    assert.equal(h.ev('sources.length'),1);
+    assert.equal(h.ev('sources[0]'),'existing');
+    assert.equal(stream.track.stopped,1);
+    assert.equal(h.timers.size,0);
+});
+test('delayed decoder cannot commit after cancel or contaminate a replacement session', async()=>{
     const h=setup(), stream=h.makeStream(), d=deferred();
     h.ctx.decoded=d.promise;
-    h.ev("zxingRead = async () => await decoded;");
+    h.ev("sources.push('existing'); zxingRead = async () => await decoded;");
     h.cameraVideo.readyState=2;
     h.ctx.navigator.mediaDevices.getUserMedia=async()=>stream;
     await h.start();
     h.ev('stopLiveCamera()');
-    d.resolve({value:'JAHIS dummy'});
-    await new Promise(r=>setImmediate(r));
-    assert.equal(h.ev('sources.length'),0);
     assert.equal(stream.track.stopped,1);
-    h.ev("zxingRead = async () => ({value:''});");
+    h.ev("zxingRead = async (_r,_p,collector) => ({value:collector.add({text:'new-session'})});");
     const next=h.makeStream();
     h.ctx.navigator.mediaDevices.getUserMedia=async()=>next;
-    await h.start();
-    await new Promise(r=>setImmediate(r));
-    assert.equal(h.ev('sources.length'),0);
-    assert.match(h.ev('lastStatus.at(-1).text'),/読み取りエラー/);
+    await h.start(); await h.settle();
+    const active=h.ev('liveCamera');
+    d.resolve({value:'late-old-session'});
+    await h.settle();
+    assert.equal(h.ev('sources.length'),2);
+    assert.equal(h.ev('sources[0]'),'existing');
+    assert.equal(h.ev('sources[1]'),'new-session');
+    assert.equal(h.ev('liveCamera'),active);
+    assert.equal(next.track.stopped,0);
+    h.ev('stopLiveCamera()');
     assert.equal(next.track.stopped,1);
+});
+test('invalid hit does not mutate previous candidate or staged SA state', async()=>{
+    const h=setup(), stream=h.makeStream();
+    h.ev("sources.push('existing'); qrCollector.add({index:0,total:2,parity:4,bytes:[65,66]});");
+    const before=h.ev('JSON.stringify(qrCollector.pending())');
+    h.ev("zxingRead = async (_r,_p,collector) => {collector.add({index:1,total:2,parity:4,bytes:[67,68]});return {value:''};};");
+    h.cameraVideo.readyState=2;
+    h.ctx.navigator.mediaDevices.getUserMedia=async()=>stream;
+    await h.start();
+    await h.settle();
+    assert.equal(h.ev('sources.length'),1);
+    assert.equal(h.ev('sources[0]'),'existing');
+    assert.equal(h.ev('JSON.stringify(qrCollector.pending())'),before);
+    assert.match(h.ev('lastStatus.at(-1).text'),/読み取りエラー/);
+    assert.equal(stream.track.stopped,0);
+    assert.ok(h.ev('liveCamera'));
+    // A valid next frame must complete the pre-existing group, using the original state.
+    h.ev("zxingRead = async (_r,_p,collector) => ({value:collector.add({index:1,total:2,parity:4,bytes:[67,68]})});");
+    await h.nextFrame();
+    assert.equal(h.ev('sources.length'),2);
+    assert.equal(h.ev('sources[1]'),'ABCD');
+    assert.equal(h.ev('qrCollector.pending()'),null);
+    assert.equal(stream.track.stopped,0);
+    h.ev('stopLiveCamera()');
+    assert.equal(stream.track.stopped,1);
+});
+test('Structured Append reversed order and repeat are handled in one session', async()=>{
+    const h=setup(), stream=h.makeStream();
+    h.cameraVideo.readyState=2;
+    const first = [65,66], second = [67,68], parity = [...first,...second].reduce((p,x)=>p^x,0);
+    h.ctx.part={index:1,total:2,parity,bytes:second};
+    h.ev("zxingRead = async (_r,_p,collector) => ({value:collector.add(part)});");
+    h.ctx.navigator.mediaDevices.getUserMedia=async()=>stream;
+    await h.start(); await h.settle();
+    assert.equal(h.ev('sources.length'),0);
+    assert.equal(h.ev('qrCollector.pending().received'),1);
+    assert.equal(h.ev('qrCollector.pending().missing[0]'),1);
+    await h.nextFrame();
+    assert.equal(h.ev('qrCollector.pending().received'),1);
+    assert.equal(h.ev('sources.length'),0);
+    assert.match(h.ev('lastStatus.at(-1).text'),/読み取り済み/);
+    h.ctx.part={index:0,total:2,parity,bytes:first};
+    await h.nextFrame();
+    assert.equal(h.ev('qrCollector.pending()'),null);
+    assert.equal(h.ev('sources[0]'),'ABCD');
+    assert.equal(h.ev('sources.length'),1);
+    await h.nextFrame();
+    assert.equal(h.ev('sources.length'),1);
+    assert.equal(stream.track.stopped,0);
+    h.ev('stopLiveCamera()');
+    assert.equal(stream.track.stopped,1);
 });
 test('Structured Append parts survive separate camera sessions, duplicate part does not progress', async()=>{
     const h=setup(); h.cameraVideo.readyState=2;
@@ -222,7 +381,9 @@ test('Structured Append parts survive separate camera sessions, duplicate part d
         const stream=h.makeStream();
         h.ctx.navigator.mediaDevices.getUserMedia=async()=>stream;
         await h.start();
-        await new Promise(r=>setImmediate(r));
+        await h.settle();
+        assert.equal(stream.track.stopped,0);
+        h.ev('stopLiveCamera()');
         assert.equal(stream.track.stopped,1);
     };
     await read(0,first);
@@ -235,4 +396,39 @@ test('Structured Append parts survive separate camera sessions, duplicate part d
     assert.equal(h.ev('qrCollector.pending()'),null);
     assert.equal(h.ev('sources[0]'),'ABCD');
     assert.equal(h.ev('sources.length'),1);
+});
+
+test('active scan isolates the draft controls, restores them on stop', async()=>{
+    const h=setup(), stream=h.makeStream();
+    h.ctx.navigator.mediaDevices.getUserMedia=async()=>stream;
+    await h.startWithControls();
+    assert.equal(h.draftArea.hidden,true);
+    assert.equal(h.cameraStart.disabled,true);
+    assert.equal(h.cameraStop.disabled,false);
+    assert.deepEqual(h.otherControls.map(c=>c.disabled),[true,true]);
+    assert.deepEqual(h.draftControls.map(c=>c.disabled),[true,true]);
+    assert.match(h.progressNode.textContent,/取り込み候補 0 件/);
+    h.ev('stopLiveCamera()');
+    assert.equal(h.draftArea.hidden,false);
+    assert.equal(h.cameraStop.disabled,true);
+    assert.equal(h.cameraStart.disabled,false);
+    assert.deepEqual(h.otherControls.map(c=>c.disabled),[false,true]);
+    assert.deepEqual(h.draftControls.map(c=>c.disabled),[false,true]);
+    assert.equal(stream.track.stopped,1);
+});
+test('authorization denial releases live camera and delayed decoder cannot restore private state',async()=>{
+    const h=setup(async()=>({status:403,ok:false})), stream=h.makeStream(), d=deferred();
+    h.ctx.decoded=d.promise;
+    h.ev("sources.push('existing'); zxingRead = async () => await decoded;");
+    h.cameraVideo.readyState=2;
+    h.ctx.navigator.mediaDevices.getUserMedia=async()=>stream;
+    await h.start();
+    await assert.rejects(h.ev("api('getData')"),/ACCESS_DENIED/);
+    assert.equal(stream.track.stopped,1);
+    assert.equal(h.ev('liveCamera'),null);
+    assert.equal(h.ev('sources.length'),0);
+    d.resolve({value:'late'});
+    await h.settle();
+    assert.equal(h.ev('sources.length'),0);
+    assert.equal(h.timers.size,0);
 });
