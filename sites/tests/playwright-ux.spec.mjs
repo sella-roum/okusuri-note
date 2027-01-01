@@ -476,3 +476,268 @@ test('committed save with a lost response is recovered without an extra write', 
     expect(checks).toBe(1);
     expect((await api(page,preview,'getData')).lots).toHaveLength(1);
 });
+
+// Shared design-system regression: computed styles and real geometry, not screenshot
+// approval alone. These tests use the same isolated Worker + SQLite fixture above.
+async function assertUnifiedDesign(page, { dialog = false, mobile = false } = {}) {
+    const result = await page.evaluate(({ dialog, mobile }) => {
+        const root = document.documentElement;
+        const area = dialog ? document.querySelector('dialog[open]') : document.querySelector('#page');
+        const visible = n => {const r=n.getBoundingClientRect(); return r.width>0&&r.height>0&&getComputedStyle(n).visibility!=='hidden';};
+        const rect = n => n.getBoundingClientRect();
+        const css = n => getComputedStyle(n);
+        const px = v => Number.parseFloat(v);
+        const near = (a,b) => Math.abs(a-b) <= 1;
+        const violations = [];
+        const check = (condition, desc) => { if (!condition) violations.push(desc); };
+        const info = n => `${n.tagName}.${n.className}: ${n.textContent.trim().slice(0,30)}`;
+        check(!!area, 'view missing');
+        if (!area) return { violations };
+        const tokens = {'--action-gap':8,'--section-gap':16,'--card-padding':16,'--control-radius':10};
+        for (const [name, value] of Object.entries(tokens)) {
+            check(near(px(css(root).getPropertyValue(name)), value), `token ${name}`);
+        }
+        const controlSelector = 'button, input:not([type=checkbox]):not([type=file]), select, summary';
+        const controls = [...area.querySelectorAll(controlSelector)].filter(visible);
+        const controlHeight=Math.max(48,3*px(css(root).fontSize));
+        check(controls.length > 0, 'no visible control checked');
+        const buttons = controls.filter(n=>n.tagName === 'BUTTON');
+        for (const control of controls) {
+            const s = css(control), r = rect(control);
+            check(r.height >= controlHeight-1, `height ${r.height}: ${info(control)}`);
+            check(near(px(s.minHeight), controlHeight), `min-height ${s.minHeight}: ${info(control)}`);
+            if (control.tagName !== 'SUMMARY') {
+                check(near(px(s.borderTopLeftRadius),10), `radius ${s.borderTopLeftRadius}: ${info(control)}`);
+            }
+        }
+        for (const n of buttons) {
+            check(!!n.closest('.actions, .action-row'), `button outside shared action layout: ${info(n)}`);
+            const s=css(n), r=rect(n);
+            // Different text lengths may wrap. Computed padding/font and a one-line
+            // button must be identical regardless of primary/secondary/danger style.
+            const range = document.createRange(); range.selectNodeContents(n);
+            const lines = new Set([...range.getClientRects()].filter(r=>r.height>0).map(r=>Math.round(r.top)));
+            const peers=[...n.parentElement.children].filter(x=>x!==n&&x.tagName==='BUTTON'&&visible(x)&&near(rect(x).top,r.top));
+            if (lines.size===1 && !peers.some(x=>rect(x).height>controlHeight+1)) check(near(r.height,controlHeight), `single-line button height ${r.height}: ${info(n)}`);
+            check(near(px(s.borderTopWidth),1), `button border ${s.borderTopWidth}: ${info(n)}`);
+            check(r.width >= 43, `button width ${r.width}: ${info(n)}`);
+        }
+        let cards=0, groups=0;
+        for (const card of area.querySelectorAll('.card')) if (visible(card)) {
+            cards++;
+            const s=css(card);
+            check(near(px(s.borderTopLeftRadius),14), `card radius ${s.borderTopLeftRadius}: ${info(card)}`);
+            check(near(px(s.marginTop),16)&&(near(px(s.marginBottom),16)||(card.matches('.card > :last-child')&&near(px(s.marginBottom),0))), `card margins: ${info(card)}`);
+            for (const side of ['paddingTop','paddingRight','paddingBottom','paddingLeft']) {
+                check(near(px(s[side]),16), `card ${side} ${s[side]}: ${info(card)}`);
+            }
+        }
+        for (const group of area.querySelectorAll('.actions')) {
+            if (!visible(group)) continue;
+            const bs = [...group.children].filter(n => n.tagName==='BUTTON' && visible(n));
+            if (!bs.length) continue;
+            groups++;
+            const g=rect(group), s=css(group);
+            check(near(px(s.gap),8), `action gap ${s.gap}: ${info(group)}`);
+            const inline=group.matches('.actions--inline, .pagination, .page-actions') || group.closest('.import-scanner-actions');
+            // Each visual row of standard mobile actions fills the available
+            // width, with equal widths and equal heights for peer actions.
+            const rows=[];
+            for (const b of bs) {
+                const r=rect(b); let row=rows.find(x=>near(x[0].y,r.y));
+                if (!row) { row=[]; rows.push(row); }
+                row.push(r);
+            }
+            const buttonsOnly=bs.length === [...group.children].filter(visible).length;
+            const arranged=rows.sort((a,b)=>a[0].top-b[0].top);
+            for (const row of arranged) {
+                row.sort((a,b)=>a.left-b.left);
+                for (let i=1;buttonsOnly&&!inline&&i<row.length;i++) check(near(row[i].left-row[i-1].right,8), `row gap: ${info(group)}`);
+                if (mobile && !inline && buttonsOnly) {
+                    // A single button on its own row is also full width.
+                    check(near(row[0].left,g.left)&&near(row.at(-1).right,g.right),`mobile row does not fill width: ${info(group)}`);
+                    check(row.every(r=>near(r.width,row[0].width)&&near(r.height,row[0].height)),`mobile peer actions unequal: ${info(group)}`);
+                }
+            }
+            for (let i=1;buttonsOnly&&!inline&&i<arranged.length;i++) {
+                const priorBottom=Math.max(...arranged[i-1].map(r=>r.bottom));
+                check(near(arranged[i][0].top-priorBottom,8),`vertical action gap: ${info(group)}`);
+            }
+            if (!mobile && !inline) {
+                const justify=(dialog && group.closest('.dialog-footer')) || group.matches('.actions--end') ? 'right' : 'left';
+                const first=rows[0][0], last=rows[0].at(-1);
+                check(justify==='right'?near(last.right,g.right):near(first.left,g.left),
+                    `${justify} action alignment: ${info(group)}`);
+            }
+        }
+        let header, refreshGeometry;
+        if (!dialog) {
+            const heads = area.querySelectorAll(':scope > .page-header');
+            check(heads.length===1, `expected one page header, got ${heads.length}`);
+            const h=heads[0], title=h?.querySelector('h2');
+            if (h && title) {
+                const a=rect(area), b=rect(title), hr=rect(h), s=css(title);
+                check(near(hr.left,a.left)&&near(hr.top,a.top), 'page header does not start at page origin');
+                check(near(b.left,hr.left), 'page title not left aligned');
+                check(near(px(css(h).marginBottom),16)&&near(px(css(h).gap),8), 'page header spacing');
+                const action=h.querySelector('.page-actions');
+                if (action) {
+                    const ar=rect(action);
+                    const prev=rect(action.previousElementSibling);
+                    check(near(ar.top-prev.bottom,8)&&near(ar.left,hr.left)&&near(ar.right,hr.right), 'page toolbar spacing/alignment');
+                    const refresh=action.querySelector('#refreshData');
+                    if (refresh) {
+                        const rr=rect(refresh);
+                        check(near(rr.right,ar.right), 'refresh not right aligned');
+                        check(refresh===action.lastElementChild, 'refresh must follow primary action');
+                        refreshGeometry={x: Math.round(rr.left-a.left),y:Math.round(rr.top-a.top),width:Math.round(rr.width),height:Math.round(rr.height),
+                            wrapped:Math.abs(rr.top-ar.top)>1||rr.height>controlHeight+1};
+                    }
+                }
+                header={x:Math.round(b.left-a.left),y:Math.round(b.top-a.top),font:s.fontSize,line:s.lineHeight,weight:s.fontWeight};
+            } else check(false,'page heading missing');
+        }
+        let footer;
+        if (dialog) {
+            const foot=area.querySelector('.dialog-footer'), body=area.querySelector('#dialogBody'), title=area.querySelector('#dialogTitle');
+            check(!!foot && !!body && !!title,'dialog shell missing');
+            if (foot&&body&&title) {
+                const f=rect(foot), a=rect(area), b=rect(body), t=rect(title);
+                const close=foot.querySelector('#cancel'), save=foot.querySelector('#save');
+                const c=rect(close), s=rect(save);
+                if(innerHeight>430) check(near(f.bottom,a.bottom-1), 'dialog footer not flush with shell');
+                check(b.bottom <= f.top+1 && t.bottom<=b.top+1, 'dialog footer overlaps body/title');
+                check(c.right <= s.left+1 || c.bottom<=s.top+1, 'close/save expected order');
+                footer={left:Math.round(f.left-a.left),right:Math.round(a.right-f.right),padding:css(foot).paddingInlineStart,closeHeight:Math.round(c.height),saveHeight:Math.round(s.height)};
+            }
+        }
+        return { violations, header, footer, refresh:refreshGeometry, cards, groups, controls:controls.length };
+    },{dialog,mobile});
+    expect(result.violations,JSON.stringify(result,null,2)).toEqual([]);
+    return result;
+}
+
+async function exerciseUnifiedPages(page, preview, mobile) {
+    let header, refresh;
+    let cards=0,groups=0;
+    const visit=async(name, ready) => {
+        await nav(page,name).click();
+        if (ready) await expect(ready).toBeVisible();
+        const actual=await assertUnifiedDesign(page,{mobile});
+        if (!header) header=actual.header;
+        else expect(actual.header,`${name} heading geometry`).toEqual(header);
+        if(actual.refresh && !actual.refresh.wrapped) {
+            if(!refresh) refresh=actual.refresh;
+            else expect(actual.refresh,`${name} refresh coordinates/dimensions`).toEqual(refresh);
+        }
+        cards+=actual.cards; groups+=actual.groups;
+    };
+    await visit('今日',page.getByRole('progressbar'));
+    await page.getByText('頓服・予定外の記録',{exact:true}).click();
+    await assertUnifiedDesign(page,{mobile});
+    await visit('お薬手帳',button(page,'原本CSV出力'));
+    await button(page,'QR / CSV 取り込み').click();
+    await expect(page.getByRole('heading',{name:'QR / CSV 取り込み'})).toBeVisible();
+    const imported=await assertUnifiedDesign(page,{mobile});
+    expect(imported.header,'import heading geometry').toEqual(header);
+    // A genuine new import review, entered through visible controls (not generated DOM).
+    const source=fixture.replaceAll('架空錠A','架空錠新規A').replaceAll('架空錠B','架空錠新規B');
+    await page.getByLabel('QRの内容またはCSVを貼り付け').fill(source);
+    await button(page,'文字列を追加').click();
+    await button(page,'解析・確認').click();
+    await expect(button(page,'このデータを登録')).toBeVisible();
+    await assertUnifiedDesign(page,{mobile});
+    await visit('在庫',page.getByRole('heading',{name:'架空錠A 5mg',exact:true}));
+    await visit('服薬履歴',page.getByText('架空錠A 5mg ／ 服用 1 錠',{exact:true}));
+    await visit('設定',page.getByRole('link',{name:/ZXing/}).first());
+    expect(cards).toBeGreaterThan(8);
+    expect(groups).toBeGreaterThan(8);
+}
+
+for (const { width,height,mobile } of [
+    {width:320,height:568,mobile:true}, {width:390,height:844,mobile:true},
+    {width:430,height:932,mobile:true}, {width:800,height:800,mobile:false},
+    {width:1280,height:800,mobile:false}
+]) {
+    test(`shared design contract: six populated pages at ${width}px`,async({page,preview})=>{
+        await seed(page,preview);
+        await page.setViewportSize({width,height});
+        await open(page,preview);
+        await exerciseUnifiedPages(page,preview,mobile);
+    });
+    if (![320,390,1280].includes(width)) continue;
+    test(`shared dialog geometry and action semantics at ${width}px`,async({page,preview})=>{
+        await seed(page,preview);
+        await page.setViewportSize({width,height});
+        await open(page,preview);
+        let footer;
+        const inspect=async(launch,{destructive=false}={})=>{
+            await launch.click();
+            await expect(modal(page)).toBeVisible();
+            const result=await assertUnifiedDesign(page,{dialog:true,mobile});
+            if (!footer) footer=result.footer;
+            else expect(result.footer,'same dialog footer dimensions').toEqual(footer);
+            const save=modal(page).locator('#save');
+            const cancel=modal(page).locator('#cancel');
+            await expect(cancel).toHaveClass(/\bsecondary\b/);
+            if (destructive) await expect(save).toHaveClass(/\bdanger\b/);
+            else await expect(save).not.toHaveClass(/\bdanger\b/);
+            await cancel.click();
+            await expect(modal(page)).not.toBeVisible();
+        };
+        await inspect(button(page,'記録').first());
+        await nav(page,'在庫').click();
+        await inspect(button(page,'薬剤を手動登録'));
+        // Multi-lot cards lazily build details only when expanded.
+        const firstDetails=page.locator('#page details').first();
+        if (!(await firstDetails.evaluate(n=>n.open))) await firstDetails.locator('summary').click();
+        await inspect(button(firstDetails,'服薬予定設定').first());
+        await inspect(button(firstDetails,'残数調整').first());
+        await nav(page,'お薬手帳').click();
+        await expect(button(page,'取り込み取消')).toHaveClass(/\bdanger\b/);
+        await inspect(button(page,'取り込み取消'),{destructive:true});
+        await nav(page,'服薬履歴').click();
+        await expect(button(page,'この薬剤の記録を取り消す')).toHaveClass(/\bdanger\b/);
+        await inspect(button(page,'この薬剤の記録を取り消す'),{destructive:true});
+        // Opening/closing confirmation dialogs must leave the dummy ledger unchanged.
+        const state=await api(page,preview,'getData');
+        expect(state.lots).toHaveLength(3);
+        expect(state.logs).toHaveLength(1);
+    });
+}
+
+// Text enlargement is not a reason to shrink controls or break the hierarchy.
+test('shared controls preserve scalable minimum and toolbar alignment at 200% text',async({page,preview})=>{
+    await seed(page,preview);
+    await page.setViewportSize({width:390,height:844});
+    await open(page,preview);
+    await page.evaluate(()=>document.documentElement.style.fontSize='200%');
+    expect(await page.evaluate(()=>parseFloat(getComputedStyle(document.documentElement).fontSize))).toBeGreaterThanOrEqual(32);
+    await exerciseUnifiedPages(page,preview,true);
+    await nav(page,'在庫').click();
+    await button(page,'薬剤を手動登録').click();
+    await expect(modal(page)).toBeVisible();
+    await assertUnifiedDesign(page,{dialog:true,mobile:true});
+    await modal(page).locator('#cancel').click();
+    await expect(modal(page)).not.toBeVisible();
+});
+
+// Short landscape uses the whole dialog as a scroll area rather than forcing
+// title and footer to consume the available form height. The actual controls
+// must remain reachable above the underlying fixed navigation.
+test('shared dialog controls remain reachable in short landscape',async({page,preview})=>{
+    await seed(page,preview);
+    await page.setViewportSize({width:568,height:320});
+    await open(page,preview);
+    await nav(page,'在庫').click();
+    await button(page,'薬剤を手動登録').click();
+    await expect(modal(page)).toBeVisible();
+    await assertUnifiedDesign(page,{dialog:true,mobile:true});
+    for (const control of [modal(page).getByLabel('薬剤名・規格'),modal(page).getByLabel('薬局・購入先'),modal(page).locator('#save'),modal(page).locator('#cancel')]) {
+        await control.scrollIntoViewIfNeeded();
+        const hit=await control.evaluate(n=>{const r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));});
+        expect(hit).toBe(true);
+    }
+    await modal(page).locator('#cancel').click();
+    await expect(modal(page)).not.toBeVisible();
+});

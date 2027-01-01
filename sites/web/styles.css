@@ -13,7 +13,17 @@
     --warn-bg: #fff3e8;
     --danger: #992633;
     --focus: #9b5610;
+    /* Shared layout and control contract. Color modes override colors only. */
     --radius: 14px;
+    --control-height: max(48px, 3rem);
+    --control-radius: 10px;
+    --action-gap: 8px;
+    --section-gap: 16px;
+    --card-padding: 16px;
+    --content-gutter: 16px;
+    --toolbar-item-width: 8rem;
+    --nav-item-height: max(60px, 3.75rem);
+    --header-height: max(58px, 3.625rem);
     --nav-height: max(76px, 4.75rem);
     --shadow: 0 2px 8px rgb(23 43 40 / 5%);
     --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%2349615b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -110,21 +120,43 @@ h1 {
 h2 {
     font-size: 1.375rem;
     line-height: 1.4;
-    margin-top: 20px;
+    margin-top: calc(var(--section-gap) + var(--action-gap));
 }
 h3 {
     font-size: 1.0625rem;
     line-height: 1.45;
 }
+#page {
+    display: flow-root;
+}
 #page > :first-child {
     margin-top: 0;
+}
+/* All screen headings precede their metadata and toolbar. Use the same
+   left/right edges and vertical rhythm regardless of the active screen. */
+.page-header {
+    display: grid;
+    gap: var(--action-gap);
+    margin: 0 0 var(--section-gap);
+}
+.page-header > h2,
+.page-header > .page-meta,
+.page-header > .page-actions {
+    margin: 0;
+}
+.page-meta {
+    color: var(--sub);
+    font-size: .875rem;
+}
+.card > .actions:last-child {
+    margin-bottom: 0;
 }
 main {
     max-width: 800px;
     margin: auto;
-    padding: 16px max(16px, env(safe-area-inset-right))
+    padding: var(--content-gutter) max(var(--content-gutter), env(safe-area-inset-right))
         calc(var(--nav-height) + 24px + env(safe-area-inset-bottom))
-        max(16px, env(safe-area-inset-left));
+        max(var(--content-gutter), env(safe-area-inset-left));
 }
 .skip-link {
     position: fixed;
@@ -161,7 +193,7 @@ nav {
 }
 nav button {
     padding: 5px 2px;
-    min-height: 60px;
+    min-height: var(--nav-item-height);
     font-size: .875rem;
     display: flex;
     flex-direction: column;
@@ -214,37 +246,19 @@ nav button:focus-visible {
     border: 1px solid var(--line);
     border-radius: var(--radius);
     box-shadow: var(--shadow);
-    padding: 16px;
-    margin: 12px 0;
+    padding: var(--card-padding);
+    margin: var(--section-gap) 0;
 }
 .card > :last-child,
 .med-label > :last-child,
 .record-state > :last-child {
     margin-bottom: 0;
 }
-.card > button:not(:first-child),
-.card > input[type='file'] + button,
-.card > select + button,
-.card > textarea + button {
-    margin-top: 8px;
-}
-/* A defensive fallback for action buttons not yet placed in an action group. */
-.card > button + button {
-    margin-inline-start: 8px;
-    max-width: calc(100% - 8px);
-}
-@media (max-width: 440px) {
-    .card:has(> button + button) > button {
-        display: block;
-        margin-inline: 0;
-        max-width: 100%;
-    }
-}
 .row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--action-gap);
     flex-wrap: wrap;
 }
 .row > *,
@@ -277,18 +291,68 @@ nav button:focus-visible {
 }
 .card .row + .row {
     border-top: 1px solid var(--line);
-    padding-top: 12px;
-    margin-top: 12px;
+    padding-top: var(--section-gap);
+    margin-top: var(--section-gap);
 }
+/* Actions: equal width/height per row on phones, start aligned on desktop.
+   If labels or text enlargement need more room the row wraps naturally.
+   The page refresh slot, inline contextual actions, and pagination are
+   intentional exceptions to full-width actions. */
 .actions {
     display: flex;
-    align-items: center;
-    gap: 8px;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: var(--action-gap);
     flex-wrap: wrap;
-    margin-top: 12px;
+    margin-top: var(--section-gap);
+}
+.actions > button {
+    flex: 1 1 var(--toolbar-item-width);
+    min-width: min(100%, var(--toolbar-item-width));
+}
+/* Refresh is a predictable trailing toolbar slot even when no primary
+   action exists. On narrow or enlarged text layouts wrapping takes priority. */
+.page-actions > #refreshData {
+    flex: 0 1 calc((100% - var(--action-gap)) / 2);
+    min-width: min(100%, var(--toolbar-item-width));
+    margin-inline-start: auto;
 }
 .actions > input[type='file'] {
     flex-basis: 100%;
+}
+.actions.pagination {
+    align-items: center;
+}
+.actions.pagination > button,
+.row.action-row > button {
+    flex: 0 0 auto;
+    min-width: var(--control-height);
+}
+.actions.pagination {
+    justify-content: space-between;
+    font-variant-numeric: tabular-nums;
+}
+.actions--stack {
+    flex-direction: column;
+}
+.actions.actions--stack > button {
+    flex: none;
+    width: 100%;
+}
+.actions--end {
+    justify-content: flex-end;
+}
+@media (min-width: 800px) {
+    .actions:not(.actions--stack) > button {
+        flex: 0 1 auto;
+        min-width: min(100%, var(--toolbar-item-width));
+    }
+    .actions.pagination > button {
+        min-width: var(--control-height);
+    }
+    .page-actions > #refreshData {
+        flex: 0 1 auto;
+    }
 }
 .muted,
 small {
@@ -311,8 +375,8 @@ small {
 }
 .line {
     border-top: 1px solid var(--line);
-    padding-top: 12px;
-    margin-top: 12px;
+    padding-top: var(--section-gap);
+    margin-top: var(--section-gap);
 }
 button,
 input,
@@ -322,18 +386,18 @@ textarea {
 }
 button {
     border: 1px solid transparent;
-    border-radius: 10px;
+    border-radius: var(--control-radius);
     background: var(--accent);
     color: #fff;
     padding: 10px 14px;
     cursor: pointer;
-    min-height: 44px;
-    min-width: 44px;
+    min-height: var(--control-height);
+    min-width: var(--control-height);
     max-width: 100%;
     font-weight: 600;
     white-space: normal;
     overflow-wrap: anywhere;
-    line-height: 1.35;
+    line-height: 1.5;
     transition: background-color 100ms, box-shadow 100ms;
 }
 button.secondary {
@@ -376,13 +440,14 @@ textarea {
     width: 100%;
     max-width: 100%;
     min-width: 0;
-    min-height: 44px;
+    min-height: var(--control-height);
     border: 1px solid var(--control);
-    border-radius: 8px;
+    border-radius: var(--control-radius);
     background: var(--card);
     color: var(--ink);
     font-size: 1rem;
-    padding: 8px 10px;
+    line-height: 1.5;
+    padding: 10px 14px;
 }
 /* A label wrapping its field must keep the label/field gap at all font sizes. */
 label > input:not([type='checkbox']),
@@ -408,8 +473,8 @@ input[type='file']::file-selector-button {
     background: var(--accent-soft);
     border: 1px solid var(--control);
     border-radius: 6px;
-    min-height: 44px;
-    margin-inline-end: 8px;
+    min-height: var(--control-height);
+    margin-inline-end: var(--action-gap);
     padding: 8px 12px;
     cursor: pointer;
 }
@@ -417,10 +482,10 @@ input[type='file']:disabled::file-selector-button {
     cursor: not-allowed;
 }
 label:has(input[type='checkbox']) {
-    min-height: 44px;
+    min-height: var(--control-height);
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--action-gap);
 }
 input[type='checkbox'] {
     width: 24px;
@@ -440,8 +505,9 @@ progress {
 }
 summary {
     cursor: pointer;
-    min-height: 44px;
-    padding: 10px 0;
+    min-height: var(--control-height);
+    padding: 12px 0;
+    line-height: 1.5;
     color: var(--accent-ink);
     font-weight: 600;
 }
@@ -478,7 +544,7 @@ dialog::backdrop {
     flex: none;
     max-height: 25dvh;
     overflow-y: auto;
-    padding: 16px;
+    padding: var(--card-padding);
     margin: 0;
     border-bottom: 1px solid var(--line);
 }
@@ -488,26 +554,27 @@ dialog::backdrop {
     overflow-y: auto;
     overscroll-behavior-y: contain;
     scroll-padding-block: 12px;
-    padding: 12px 16px 16px;
+    padding: 12px var(--card-padding) var(--card-padding);
 }
 dialog .dialog-footer {
     flex: 0 0 auto;
     position: relative;
     background: var(--card);
     border-top: 1px solid var(--line);
-    padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+    padding: 12px var(--card-padding) max(12px, env(safe-area-inset-bottom));
 }
-dialog .actions {
+dialog .dialog-footer > .actions {
     margin-top: 0;
     justify-content: flex-end;
 }
-dialog .actions > button {
-    flex: 1 1 84px;
+dialog .dialog-footer > .actions > button {
+    flex: 1 1 0;
+    min-width: 0;
 }
-@media (min-width: 500px) {
-    dialog .actions > button {
+@media (min-width: 800px) {
+    dialog .dialog-footer > .actions > button {
         flex: 0 1 auto;
-        min-width: 112px;
+        min-width: min(100%, var(--toolbar-item-width));
     }
 }
 @media (max-height: 430px) {
@@ -557,16 +624,9 @@ dialog .actions > button {
     max-height: min(7rem, 23dvh);
     overflow-y: auto;
 }
-/* Read/confirm actions have room even when their current section is long. */
-@media (width < 800px) {
-    #importCamera,
-    #importLiveCamera {
-        scroll-margin-block: 8px calc(var(--nav-height) + 8px + env(safe-area-inset-bottom));
-    }
-}
 @media (min-width: 800px) {
     html {
-        scroll-padding-block: 70px 16px;
+        scroll-padding-block: calc(var(--header-height) + 12px) var(--section-gap);
     }
     header {
         position: sticky;
@@ -579,7 +639,7 @@ dialog .actions > button {
         padding: 0 24px;
     }
     nav {
-        inset: 58px auto 0 0;
+        inset: var(--header-height) auto 0 0;
         width: 180px;
         grid-template-columns: 1fr;
         align-content: start;
@@ -605,9 +665,6 @@ dialog .actions > button {
 }
 /* Import is an explicit read -> review -> confirm flow. Separate supporting
    entry methods without making them look disabled or hiding capabilities. */
-.import-heading {
-    margin-bottom: 12px;
-}
 .import-step-label {
     font-size: 1.0625rem;
     font-weight: 700;
@@ -615,10 +672,7 @@ dialog .actions > button {
     margin-bottom: 8px;
 }
 .import-primary.actions {
-    margin: 12px 0;
-}
-.import-primary > button {
-    min-width: min(100%, 200px);
+    margin: var(--section-gap) 0;
 }
 .import-summary {
     font-variant-numeric: tabular-nums;
@@ -627,8 +681,8 @@ dialog .actions > button {
     margin-bottom: 8px;
 }
 .import-alternatives {
-    margin-top: 16px;
-    padding-top: 12px;
+    margin-top: var(--section-gap);
+    padding-top: var(--section-gap);
     border-top: 1px solid var(--line);
 }
 .import-alternatives > h3 {
@@ -656,11 +710,6 @@ dialog .actions > button {
 .import-complete {
     border-color: var(--control);
     background: var(--accent-soft);
-}
-@media (max-width: 440px) {
-    .import-primary > button {
-        width: 100%;
-    }
 }
 /* While camera input is active, local status is visible inside its card.
    Retain the global live region for assistive technology without shifting
@@ -692,9 +741,6 @@ body[data-live-camera='true'] #status {
     background: #101b1a;
     border-radius: 8px;
     margin-bottom: 12px;
-}
-.cameraPanel button {
-    min-height: 44px;
 }
 .test-notice {
     font-size: .8125rem;

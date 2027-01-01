@@ -21,7 +21,22 @@ const button = (label, fn, secondary = false) => {
     return b;
 };
 const card = () => el('div', undefined, 'card');
-const row = () => el('div', undefined, 'row');
+const row = (variant = '') => el('div', undefined, 'row' + (variant ? ' ' + variant : ''));
+const actionGroup = (...controls) => add(el('div', undefined, 'actions'), ...controls);
+const pageHeader = (title, controls = [], meta = '') => {
+    const header = add(el('div', undefined, 'page-header'), el('h2', title));
+    if (controls.length) header.append(add(el('div', undefined, 'actions page-actions'), ...controls));
+    if (meta) header.append(el('p', meta, 'muted page-meta'));
+    return header;
+};
+const labeledControl = (label, control) => add(el('label', label), control);
+const dangerButton = (label, fn) => {
+    const b = button(label, fn, true);
+    b.className = 'secondary danger';
+    return b;
+};
+const pagination = (previous, caption, next) =>
+    add(el('div', undefined, 'actions pagination'), previous, el('span', caption), next);
 const muted = (s) => el('p', s, 'muted');
 const fmt = (n) => String(n / 100000);
 let accessDenied = false;
@@ -426,12 +441,13 @@ function dialog(title, build, action) {
     $('dialogTitle').textContent = title;
     $('dialogBody').replaceChildren();
     dialogReq = null;
+    const type = typeof action === 'string' ? action : action.type;
+    $('save').className = type === 'undo' || type === 'cancelImport' ? 'danger' : '';
     const get = build($('dialogBody'));
     $('dialogForm').onsubmit = (e) => {
         e.preventDefault();
         run(async () => {
             const payload = get();
-            const type = typeof action === 'string' ? action : action.type;
             const json = JSON.stringify(payload);
             if (!dialogReq || dialogReq.json !== json)
                 dialogReq = { json, req: { id: newId(), type, payload } };
@@ -448,6 +464,9 @@ $('cancel').onclick = () => {
 };
 $('dialog').addEventListener('cancel', (e) => {
     if (busy) e.preventDefault();
+});
+$('dialog').addEventListener('close', () => {
+    if (!$('dialog').open) $('save').className = '';
 });
 function download(name, content, type = 'application/json') {
     requireAccess();
@@ -522,7 +541,7 @@ function scheduleEdit(l) {
                 mode.append(o);
             }
             mode.value = l.schedule.mode;
-            p.append(mode);
+            p.append(labeledControl('予定種別', mode));
             const start = field(p, '開始日', l.schedule.start || data.today, 'date', false),
                 end = field(p, '終了日（空欄可）', l.schedule.end || '', 'date', false);
             const container = el('div'),
@@ -547,17 +566,13 @@ function scheduleEdit(l) {
                 qty.min = '0.00001';
                 const item = { time, qty, label };
                 entries.push(item);
-                c.append(
-                    button(
-                        '削除',
-                        () => {
-                            entries.splice(entries.indexOf(item), 1);
-                            c.remove();
-                            syncSlotLimit();
-                        },
-                        true
-                    )
-                );
+                c.append(actionGroup(
+                    button('削除', () => {
+                        entries.splice(entries.indexOf(item), 1);
+                        c.remove();
+                        syncSlotLimit();
+                    }, true)
+                ));
                 container.append(c);
                 syncSlotLimit();
             }
@@ -606,7 +621,9 @@ function scheduleEdit(l) {
                     addSlot({ time, label, qty: '' });
                 preset.value = '';
             };
-            p.append(preset, plus);
+            const addTiming = actionGroup(plus);
+            const presetLabel = labeledControl('タイミング入力補助', preset);
+            p.append(presetLabel, addTiming);
             const others = data.lots.filter(
                 (x) => x.id !== l.id && lotKey(x) === lotKey(l) && x.schedule.mode === 'daily'
             );
@@ -638,7 +655,7 @@ function scheduleEdit(l) {
             }
             function updateMode() {
                 const off = mode.value === 'off';
-                for (const n of [start.parentElement, end.parentElement, container, plus, preset])
+                for (const n of [start.parentElement, end.parentElement, container, addTiming, plus, presetLabel, preset])
                     n.hidden = off;
                 for (const n of [start, end, preset, ...container.querySelectorAll('input,button')])
                     n.disabled = off;
@@ -724,7 +741,7 @@ function takeDialog(items) {
                 }
                 select.setAttribute('aria-label', l.name + ' の服用状態');
                 if (items.length > 1) select.value = 'omit';
-                c.append(select);
+                c.append(labeledControl('服用状態', select));
                 const candidates = group.lots.filter((x) => x.id === l.id || x.balance > 0);
                 const source = el('select');
                 source.setAttribute('aria-label', '消費する調剤在庫');
@@ -847,7 +864,7 @@ function takeDialog(items) {
             };
             updateDateConfirmation();
             if (fields.length > 1)
-                p.prepend(
+                p.prepend(actionGroup(
                     button(
                         'すべて服用した（個別変更可）',
                         () =>
@@ -857,7 +874,7 @@ function takeDialog(items) {
                             }),
                         true
                     )
-                );
+                ));
             return () => ({
                 at: at.value + (at.value.length === 16 ? ':00' : '') + '+09:00',
                 items: fields
@@ -938,15 +955,14 @@ function todayPage(p) {
     const recorded = (x) => records.get(x.key + '|' + x.time);
     const pending = slots.filter((x) => !recorded(x)),
         done = slots.length - pending.length;
-    p.append(add(row(), el('p', day, 'muted'), refreshButton('更新')), el('h2', '服薬予定'));
+    p.append(pageHeader('服薬予定', [refreshButton('更新')], day));
     if (!data.lots.length) {
         p.append(
             add(
                 card(),
                 el('h3', 'お薬手帳を始める'),
                 muted('調剤データまたは現在の実在庫を登録してください。'),
-                add(
-                    el('div', undefined, 'actions'),
+                actionGroup(
                     button('QR / CSV 取り込み', () => navigate('取り込み')),
                     button('薬剤を手動登録', manual, true)
                 )
@@ -974,7 +990,7 @@ function todayPage(p) {
     if (!slots.length)
         p.append(
             add(card(), muted('予定なし。在庫画面から設定できます。'),
-                button('服薬予定を設定する', () => navigate('在庫'), true))
+                actionGroup(button('服薬予定を設定する', () => navigate('在庫'), true)))
         );
     else if (!pending.length)
         p.append(muted('本日のすべての予定を記録しました（服用・見送り・飲み忘れを含みます）。'));
@@ -994,7 +1010,7 @@ function todayPage(p) {
             remaining ? 'warn' : 'state-label')));
         for (const x of group) {
             const rec = recorded(x),
-                r = row(),
+                r = row('action-row'),
                 name = el('div', undefined, 'med-label');
             name.append(
                 el('strong', x.l.name),
@@ -1022,7 +1038,7 @@ function todayPage(p) {
         }
         const available = group.filter((x) => !recorded(x));
         if (available.length > 1)
-            c.append(button('この時刻をまとめて記録', () => takeDialog(available)));
+            c.append(actionGroup(button('この時刻をまとめて記録', () => takeDialog(available))));
         p.append(c);
     }
     const prn = el('details');
@@ -1038,8 +1054,8 @@ function todayPage(p) {
     }
     if (choose.options.length)
         prn.append(
-            choose,
-            button('選択した薬剤の記録', () => takeDialog([{ lotId: choose.value }]))
+            labeledControl('記録する薬剤', choose),
+            actionGroup(button('選択した薬剤の記録', () => takeDialog([{ lotId: choose.value }])))
         );
     else prn.append(muted('在庫のある薬剤がありません。'));
     p.append(prn, el('h2', '残薬の確認'));
@@ -1067,7 +1083,7 @@ function todayPage(p) {
             );
         }
     }
-    if (warnings) p.append(button('在庫を確認する', () => navigate('在庫'), true));
+    if (warnings) p.append(actionGroup(button('在庫を確認する', () => navigate('在庫'), true)));
     else p.append(muted('設定中の予定に基づく残薬不足はありません。'));
 }
 function jstTime(at, day) {
@@ -1562,7 +1578,7 @@ async function startLiveCamera(panel, video, start, stop, progressNode, draftAre
 }
 function importPage(p) {
     p.append(
-        el('h2', 'QR / CSV 取り込み', 'import-heading'),
+        pageHeader('QR / CSV 取り込み'),
         muted('読み取り → 内容を確認 → 登録。QR画像は端末内で解析し、確認前には登録しません。')
     );
     const c = card();
@@ -1618,7 +1634,7 @@ function importPage(p) {
     liveStop.id = 'importLiveStop';
     liveStop.disabled = true;
     livePanel.append(
-        add(el('div', undefined, 'row import-scanner-actions'), liveProgress, liveStop),
+        add(el('div', undefined, 'row action-row import-scanner-actions'), liveProgress, liveStop),
         video,
         liveNotice,
         muted('QR全体を映し、次のQRへ進んでください。候補を確認する前にカメラを停止します。')
@@ -1632,7 +1648,7 @@ function importPage(p) {
     alternatives.append(
         el('h3', 'その他の読み取り方法'),
         muted('ライブカメラが使えない場合はこちらを利用できます。複数ファイルも選べます。'),
-        shoot, fileLabel, camera
+        actionGroup(shoot), fileLabel, camera
     );
     const details = el('details');
     details.append(
@@ -1690,7 +1706,7 @@ function importPage(p) {
     f.onchange = () => readSelection(f);
     camera.onchange = () => readSelection(camera);
     const paste = field(draftCard, 'QRの内容またはCSVを貼り付け', pasteDraft, 'textarea', false);
-    draftCard.append(
+    draftCard.append(actionGroup(
         button('文字列を追加', () => {
             if (liveCamera) return;
             if (paste.value.trim()) {
@@ -1709,7 +1725,7 @@ function importPage(p) {
                 status('文字列を追加しました。' + importCandidateSummary());
             }
         })
-    );
+    ));
     const candidateSummary = el('p', '取り込み候補 ' + sources.length + ' 件', 'import-summary');
     candidateSummary.id = 'importCandidateSummary';
     const candidateNotice = el('p', '', 'warn import-error');
@@ -1722,8 +1738,8 @@ function importPage(p) {
         muted('連結QRが途中です。不足分を読み取るまでこの組は解析・登録できません。')
     );
     if (qrCollector.hasState())
-        draftCard.append(
-            button(
+        draftCard.append(actionGroup(
+            dangerButton(
                 'QR連結の読み取り状態をリセット',
                 () => {
                     if (liveCamera || busy) return;
@@ -1738,15 +1754,14 @@ function importPage(p) {
                     qrCollector.reset();
                     render();
                     status('連結QRの状態をリセットしました。' + importCandidateSummary());
-                },
-                true
+                }
             )
-        );
+        ));
     sources.forEach((s, i) => {
-        const r = row();
+        const r = row('action-row');
         r.append(
             el('span', 'データ ' + (i + 1) + ' ／ ' + s.length + '文字'),
-            button(
+            dangerButton(
                 '除外',
                 () => {
                     if (liveCamera) return;
@@ -1759,8 +1774,7 @@ function importPage(p) {
                     invalidateImportPreview();
                     status('');
                     render();
-                },
-                true
+                }
             )
         );
         draftCard.append(r);
@@ -1780,7 +1794,7 @@ function importPage(p) {
         Boolean(
             sources.length || pasteDraft || qrCollector.hasState() || preview || importDraft.size
         );
-    const clear = button(
+    const clear = dangerButton(
         '全クリア',
         () => {
             if (liveCamera || busy || !hasDraft()) return;
@@ -1792,8 +1806,7 @@ function importPage(p) {
             clearImportDraft();
             render();
             status('入力中の候補を消去しました。登録済みのデータは変更していません。');
-        },
-        true
+        }
     );
     clear.disabled = !hasDraft();
     paste.oninput = () => {
@@ -1806,7 +1819,7 @@ function importPage(p) {
             $('importFinishNotice').textContent = importCompletionNotice();
         }
     };
-    draftCard.append(add(el('div', undefined, 'actions'), analyze, clear));
+    draftCard.append(actionGroup(analyze, clear));
     p.append(c, draftArea);
     if (!preview) return;
     const review = el('div', undefined, 'import-review');
@@ -1847,8 +1860,10 @@ function importPage(p) {
                     el('h3', '登録済みの調剤'),
                     muted(d.visits.map((v) => v.date + ' ' + v.pharmacy).join(' / '))
                 );
-                for (const l of registered)
-                    c.append(button(l.name + ' の服薬予定を設定', () => { if (!liveCamera) scheduleEdit(l); }, true));
+                const scheduleActions = actionGroup(...registered.map(l =>
+                    button(l.name + ' の服薬予定を設定', () => { if (!liveCamera) scheduleEdit(l); }, true)));
+                scheduleActions.className = 'actions actions--stack';
+                c.append(scheduleActions);
                 draftArea.append(c);
             }
             continue;
@@ -1969,7 +1984,7 @@ function importPage(p) {
             });
         });
         b.disabled = d.duplicate;
-        box.append(inlineError, b);
+        box.append(inlineError, actionGroup(b));
         draftArea.append(box);
     }
     if (allImportDocumentsRegistered()) {
@@ -2025,7 +2040,7 @@ function importPage(p) {
         finish.id = 'importFinish';
         finish.disabled = !importCompletionReady();
         complete.classList.add('import-complete');
-        complete.append(finish);
+        complete.append(actionGroup(finish));
         draftArea.append(complete);
     }
 }
@@ -2060,10 +2075,7 @@ function manual() {
 }
 const expandedStock = new Map();
 function stockPage(p) {
-    p.append(
-        el('h2', '在庫管理'),
-        add(row(), button('薬剤を手動登録', manual), refreshButton('更新'))
-    );
+    p.append(pageHeader('在庫管理', [button('薬剤を手動登録', manual), refreshButton('更新')]));
     const search = field(p, '薬剤名・薬局で検索', searchStock, 'search', false);
     const empty = el('input');
     empty.type = 'checkbox';
@@ -2149,8 +2161,7 @@ function stockPage(p) {
                     const take = button('服用を記録', () => takeDialog([{ lotId: l.id }]));
                     take.disabled = l.balance <= 0;
                     section.append(
-                        add(
-                            el('div', undefined, 'actions'),
+                        actionGroup(
                             take,
                             button('服薬予定設定', () => scheduleEdit(l), true),
                             button(
@@ -2201,11 +2212,11 @@ function stockPage(p) {
         if (!list.childNodes.length) {
             list.append(muted('該当する在庫はありません。'));
             if (data.lots.length && (term || !showEmpty)) {
-                list.append(button('検索条件をリセット', () => {
+                list.append(actionGroup(button('検索条件をリセット', () => {
                     search.value = searchStock = '';
                     empty.checked = showEmpty = true;
                     update();
-                }, true));
+                }, true)));
             }
         }
     }
@@ -2222,12 +2233,9 @@ function stockPage(p) {
     update();
 }
 function bookPage(p) {
-    p.append(
-        el('h2', 'お薬手帳'),
-        add(el('div', undefined, 'actions'),
-            button('QR / CSV 取り込み', () => navigate('取り込み')),
-            refreshButton('更新'))
-    );
+    p.append(pageHeader('お薬手帳', [
+        button('QR / CSV 取り込み', () => navigate('取り込み')),
+        refreshButton('更新')]));
     const q = field(p, '薬剤名・医療機関・薬局・日付', searchBook, 'search', false),
         list = el('div');
     p.append(list);
@@ -2284,8 +2292,8 @@ function bookPage(p) {
                         )
                     );
             }
-            c.append(
-                button(
+            c.append(actionGroup(
+                dangerButton(
                     '取り込み取消',
                     () =>
                         dialog(
@@ -2301,11 +2309,8 @@ function bookPage(p) {
                                 return () => ({ hash: d.hash, expectedRevision });
                             },
                             'cancelImport'
-                        ),
-                    true
-                )
-            );
-            c.append(
+                        )
+                ),
                 button(
                     '原本CSV出力',
                     () =>
@@ -2318,7 +2323,7 @@ function bookPage(p) {
                         ),
                     true
                 )
-            );
+            ));
             list.append(c);
         }
         if (!items.length) list.append(muted('該当する調剤履歴はありません。'));
@@ -2341,17 +2346,8 @@ function bookPage(p) {
                 );
             prev.disabled = offset === 0;
             next.disabled = offset + 50 >= items.length;
-            list.append(
-                add(
-                    row(),
-                    prev,
-                    el(
-                        'span',
-                        `${offset + 1}–${Math.min(offset + 50, items.length)} / ${items.length}`
-                    ),
-                    next
-                )
-            );
+            list.append(pagination(prev,
+                `${offset + 1}–${Math.min(offset + 50, items.length)} / ${items.length}`, next));
         }
     };
     let timer;
@@ -2375,13 +2371,13 @@ function bookPage(p) {
                 if (list.isConnected)
                     list.replaceChildren(
                         el('p', e.message, 'warn'),
-                        button('再試行', () => navigate('お薬手帳'))
+                        actionGroup(button('再試行', () => navigate('お薬手帳')))
                     );
             });
     }
 }
 function historyPage(p) {
-    p.append(add(row(), el('h2', '服薬履歴・在庫履歴'), refreshButton('更新')));
+    p.append(pageHeader('服薬履歴・在庫履歴', [refreshButton('更新')]));
     const d = field(p, '日付で絞り込み（空欄は全件）', historyDay, 'date', false),
         list = el('div');
     p.append(list);
@@ -2437,8 +2433,8 @@ function historyPage(p) {
                                 )
                             );
                         if (!x.void && !i.void)
-                            c.append(
-                                button(
+                            c.append(actionGroup(
+                                dangerButton(
                                     'この薬剤の記録を取り消す',
                                     () =>
                                         dialog(
@@ -2455,10 +2451,9 @@ function historyPage(p) {
                                                 return () => ({ target: x.id, indices: [index] });
                                             },
                                             'undo'
-                                        ),
-                                    true
+                                        )
                                 )
-                            );
+                            ));
                     }
                 } else {
                     const l = map.get(x.lotId) || { name: '薬剤情報なし', unit: '' };
@@ -2496,22 +2491,13 @@ function historyPage(p) {
                 );
             prev.disabled = historyOffset === 0;
             next.disabled = historyOffset + 50 >= result.total;
-            list.append(
-                add(
-                    row(),
-                    prev,
-                    el(
-                        'span',
-                        result.total
-                            ? `${historyOffset + 1}–${Math.min(historyOffset + 50, result.total)} / ${result.total}`
-                            : '0 件'
-                    ),
-                    next
-                )
-            );
+            list.append(pagination(prev,
+                result.total
+                    ? `${historyOffset + 1}–${Math.min(historyOffset + 50, result.total)} / ${result.total}`
+                    : '0 件', next));
         } catch (e) {
             if (generation === historyGeneration && list.isConnected)
-                list.replaceChildren(el('p', e.message, 'warn'), button('再試行', load, true));
+                list.replaceChildren(el('p', e.message, 'warn'), actionGroup(button('再試行', load, true)));
         }
     };
     d.onchange = () => {
@@ -2587,15 +2573,15 @@ function settingsPage(p) {
             'このSitesの空の台帳にだけ復元できます。既存データを上書きしません。'
         ),
         ...(canRestore ? [] : [el('p', '現在の台帳には記録があるため復元できません。', 'muted')]),
-        restore,
-        restoreButton
+        labeledControl('バックアップファイル', restore),
+        actionGroup(restoreButton)
     );
     const pending = Boolean(pendingId());
     const checkPending = button('保存結果を確認', () => run(async () => {
         await recover();
         if (!pendingId()) render();
     }), true);
-    const clearPending = button('未確定操作を解除', () => {
+    const clearPending = dangerButton('未確定操作を解除', () => {
         const expected = pendingId();
         if (!expected) return;
         if (window.confirm('服薬履歴・在庫を確認しましたか？未確定の操作は再登録前に必ず確認してください。')) {
@@ -2607,16 +2593,16 @@ function settingsPage(p) {
             render();
             status('未確定操作を解除しました');
         }
-    }, true);
+    });
     checkPending.disabled = clearPending.disabled = !pending;
     p.append(
-        el('h2', '設定'),
-        add(card(), el('h3', '外観'), theme),
+        pageHeader('設定'),
+        add(card(), el('h3', '外観'), labeledControl('テーマ', theme)),
         add(
             card(),
             el('h3', 'データ更新'),
-            refreshButton('再読み込み', false),
-            muted('QR読み取り対応：' + qrModeLabel())
+            muted('QR読み取り対応：' + qrModeLabel()),
+            actionGroup(refreshButton('再読み込み', false))
         ),
         add(
             card(),
@@ -2624,25 +2610,25 @@ function settingsPage(p) {
             muted(
                 '原本と全操作履歴をJSONに出力します。医療情報が含まれるため、安全な場所に保存してください。'
             ),
-            button('バックアップを出力', () =>
+            actionGroup(button('バックアップを出力', () =>
                 run(async () =>
                     download('okusuri-backup-' + data.today + '.json', await api('exportBackup'))
                 )
-            )
+            ))
         ),
         add(
             card(),
             el('h3', '未確定の保存'),
             el('p', pending ? '保存結果の確認が必要です。' : '未確定の保存はありません。',
                 pending ? 'warn' : 'muted'),
-            add(el('div', undefined, 'actions'), checkPending, clearPending)
+            actionGroup(checkPending, clearPending)
         ),
         restoreCard,
         add(
             card(),
             el('h3', '読み取り状態の修復'),
             muted('台帳は変更せず、読み取り用の状態だけ作り直します。'),
-            button(
+            actionGroup(button(
                 '台帳から読み取り状態を再構築',
                 () =>
                     run(async () => {
@@ -2654,7 +2640,7 @@ function settingsPage(p) {
                         status('再構築しました');
                     }),
                 true
-            )
+            ))
         ),
         licenseCard(),
         muted('本人専用・日本時間。服薬指示の判断や変更を行うアプリではありません。')
@@ -2732,7 +2718,7 @@ function initialize() {
             if (!accessDenied) {
                 const retry = button('再読み込み', initialize);
                 retry.id = 'initialReload';
-                $('page').replaceChildren(retry);
+                $('page').replaceChildren(actionGroup(retry));
                 setBusy(true);
             }
             throw e;
