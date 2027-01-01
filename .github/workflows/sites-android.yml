@@ -1,145 +1,147 @@
 name: Sites Android emulator
 on:
-  push:
-    branches: [main, feat/sites-port-ci]
-    paths:
-      [
-        'sites/**',
-        'tests/fixtures/qr/**',
-        'package.json',
-        'package-lock.json',
-        '.github/workflows/sites-android.yml',
-        '.node-version'
-      ]
-  pull_request:
-    paths:
-      [
-        'sites/**',
-        'tests/fixtures/qr/**',
-        'package.json',
-        'package-lock.json',
-        '.github/workflows/sites-android.yml',
-        '.node-version'
-      ]
-  workflow_dispatch:
+    push:
+        branches: [main, feat/sites-port-ci]
+        paths:
+            [
+                'sites/**',
+                'tests/fixtures/qr/**',
+                'package.json',
+                'package-lock.json',
+                '.github/workflows/sites-android.yml',
+                '.node-version'
+            ]
+    pull_request:
+        paths:
+            [
+                'sites/**',
+                'tests/fixtures/qr/**',
+                'package.json',
+                'package-lock.json',
+                '.github/workflows/sites-android.yml',
+                '.node-version'
+            ]
+    workflow_dispatch:
 permissions:
-  contents: read
+    contents: read
 concurrency:
-  group: sites-android-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+    group: sites-android-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: true
 jobs:
-  android:
-    name: Android 15 Chrome / emulator
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Initialize Android diagnostics
-        shell: bash
-        run: |
-          mkdir -p sites/test-results/android
-          {
-            echo "Runner image: ${ImageOS:-unknown} / ${ImageVersion:-unknown}"
-            echo "Android SDK home: ${ANDROID_HOME:-unset}"
-            echo "Android SDK root: ${ANDROID_SDK_ROOT:-unset}"
-            ls -l /dev/kvm || true
-            command -v sdkmanager || true
-            if [[ -n "${ANDROID_HOME:-}" ]]; then
-              ls -l "$ANDROID_HOME/cmdline-tools" || true
-            fi
-          } | tee sites/test-results/android/sdk-setup.log
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - run: node scripts/check-runtime.js
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Build dummy Sites fixture
-        run: npm --prefix sites run build
-      - name: Locate runner Android SDK command-line tools
-        id: android_tools
-        shell: bash
-        run: |
-          set -euo pipefail
-          exec > >(tee -a sites/test-results/android/sdk-setup.log) 2>&1
-          # Runner declares 12.0 installed, but sdkmanager may be absent from PATH.
-          # https://github.com/actions/runner-images/issues/13674
-          for sdk_root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
-            [[ -n "$sdk_root" ]] || continue
-            for tools_dir in "$sdk_root/cmdline-tools/12.0" "$sdk_root/cmdline-tools/latest"; do
-              if [[ -x "$tools_dir/bin/sdkmanager" && -x "$tools_dir/bin/avdmanager" && -f "$tools_dir/source.properties" ]] &&
-                grep -Eq '^[[:space:]]*Pkg\.Revision[[:space:]]*=[[:space:]]*12\.0[[:space:]]*$' "$tools_dir/source.properties"; then
-                echo "Using runner SDK command-line tools 12.0: $tools_dir"
-                printf '%s\n' "$tools_dir/bin" "$sdk_root/platform-tools" >> "$GITHUB_PATH"
-                printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_root" "$sdk_root" >> "$GITHUB_ENV"
-                echo 'ready=true' >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-            done
-          done
-          echo 'Pinned runner SDK command-line tools not found; use pinned fallback action.'
-          echo 'ready=false' >> "$GITHUB_OUTPUT"
-      # v4.0.4. Reuses runner's Android command-line tools 12.0 when installed;
-      # otherwise installs fixed official Android SDK build 11076708 and adds tools to PATH.
-      # https://github.com/android-actions/setup-android/releases/tag/v4.0.4
-      - name: Configure pinned Android SDK command-line tools
-        if: steps.android_tools.outputs.ready != 'true'
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
-        with:
-          cmdline-tools-version: '11076708'
-          accept-android-sdk-licenses: 'true'
-          log-accepted-android-sdk-licenses: 'false'
-          packages: ''
-      - name: Install Android emulator SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          exec > >(tee -a sites/test-results/android/sdk-setup.log) 2>&1
-          test -c /dev/kvm
-          sudo chmod a+rw /dev/kvm
-          sdkmanager_bin="$(command -v sdkmanager)"
-          avdmanager_bin="$(command -v avdmanager)"
-          echo "SDK manager: $sdkmanager_bin"
-          echo "AVD manager: $avdmanager_bin"
-          grep -E '^[[:space:]]*Pkg\.Revision[[:space:]]*=[[:space:]]*12\.0[[:space:]]*$' "$(dirname "$sdkmanager_bin")/../source.properties"
-          "$sdkmanager_bin" --version
-          # CI uses runner's existing licenses; accept required install prompts only.
-          # https://developer.android.com/tools/sdkmanager
-          "$sdkmanager_bin" --sdk_root="${ANDROID_HOME:?}" --install 'platform-tools' 'emulator' 'system-images;android-35;google_apis_playstore;x86_64' < <(printf 'y\n%.0s' {1..10})
-          test -x "$ANDROID_HOME/platform-tools/adb"
-          test -x "$ANDROID_HOME/emulator/emulator"
-          printf '%s\n' "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-          # Keep AVD creation and emulator lookup in one explicit directory.
-          export ANDROID_AVD_HOME="$RUNNER_TEMP/sites-android-avd"
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-          printf 'no\n' | "$avdmanager_bin" create avd --force --name sites-ci --package 'system-images;android-35;google_apis_playstore;x86_64' --device pixel_6
-          "$ANDROID_HOME/emulator/emulator" -list-avds | tee sites/test-results/android/avds.txt
-          grep -Fx 'sites-ci' sites/test-results/android/avds.txt
-          "$ANDROID_HOME/platform-tools/adb" version
-          # Android's Ubuntu 24.04 runtime dependency list (do not install build toolchain).
-          # https://android.googlesource.com/platform/external/qemu/+/refs/heads/emu-main-dev/android/docs/LINUX-DEV.md
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libpulse0 libegl-mesa0 libglu1-mesa libxcb-keysyms1
-          emulator_dir="$ANDROID_HOME/emulator"
-          qemu_bin="$emulator_dir/qemu/linux-x86_64/qemu-system-x86_64"
-          test -x "$qemu_bin"
-          # Include the emulator's bundled GPU/Qt libraries in the diagnostic.
-          # The actual launcher, which configures its own library path, remains the authoritative gate.
-          LD_LIBRARY_PATH="$emulator_dir/lib64:$emulator_dir/lib64/qt/lib:$emulator_dir/lib64/gles_swiftshader:$emulator_dir/lib64/vulkan${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$qemu_bin" | tee sites/test-results/android/qemu-ldd.txt
-          if grep -F 'not found' sites/test-results/android/qemu-ldd.txt; then
-            echo 'Unresolved library links detected by ldd (see qemu-ldd.txt).'
-          else
-            echo 'No unresolved library links detected by ldd.'
-          fi
-          "$emulator_dir/emulator" -version
-      - name: Verify Android Chrome UI and QR
-        run: bash sites/scripts/android-run.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: ${{ !cancelled() }}
-        with:
-          name: sites-android-dummy-results
-          path: sites/test-results/android/
-          if-no-files-found: error
-          retention-days: 7
+    android:
+        name: Android 15 Chrome / emulator
+        runs-on: ubuntu-24.04
+        timeout-minutes: 35
+        steps:
+            - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+              with:
+                  persist-credentials: false
+            - name: Initialize Android diagnostics
+              shell: bash
+              run: |
+                  mkdir -p sites/test-results/android
+                  {
+                    echo "Runner image: ${ImageOS:-unknown} / ${ImageVersion:-unknown}"
+                    echo "Android SDK home: ${ANDROID_HOME:-unset}"
+                    echo "Android SDK root: ${ANDROID_SDK_ROOT:-unset}"
+                    ls -l /dev/kvm || true
+                    command -v sdkmanager || true
+                    if [[ -n "${ANDROID_HOME:-}" ]]; then
+                      ls -l "$ANDROID_HOME/cmdline-tools" || true
+                    fi
+                  } | tee sites/test-results/android/sdk-setup.log
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+              with:
+                  node-version-file: .node-version
+            - run: node scripts/check-runtime.js
+            - run: npm ci --ignore-scripts --no-audit --no-fund
+            - name: Build dummy Sites fixture
+              run: npm --prefix sites run build
+            - name: Locate runner Android SDK command-line tools
+              id: android_tools
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  exec > >(tee -a sites/test-results/android/sdk-setup.log) 2>&1
+                  # Runner declares 12.0 installed, but sdkmanager may be absent from PATH.
+                  # https://github.com/actions/runner-images/issues/13674
+                  for sdk_root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
+                    [[ -n "$sdk_root" ]] || continue
+                    for tools_dir in "$sdk_root/cmdline-tools/12.0" "$sdk_root/cmdline-tools/latest"; do
+                      if [[ -x "$tools_dir/bin/sdkmanager" && -x "$tools_dir/bin/avdmanager" && -f "$tools_dir/source.properties" ]] &&
+                        grep -Eq '^[[:space:]]*Pkg\.Revision[[:space:]]*=[[:space:]]*12\.0[[:space:]]*$' "$tools_dir/source.properties"; then
+                        echo "Using runner SDK command-line tools 12.0: $tools_dir"
+                        printf '%s\n' "$tools_dir/bin" "$sdk_root/platform-tools" >> "$GITHUB_PATH"
+                        printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_root" "$sdk_root" >> "$GITHUB_ENV"
+                        echo 'ready=true' >> "$GITHUB_OUTPUT"
+                        exit 0
+                      fi
+                    done
+                  done
+                  echo 'Pinned runner SDK command-line tools not found; use pinned fallback action.'
+                  echo 'ready=false' >> "$GITHUB_OUTPUT"
+            # v4.0.4. Reuses runner's Android command-line tools 12.0 when installed;
+            # otherwise installs fixed official Android SDK build 11076708 and adds tools to PATH.
+            # https://github.com/android-actions/setup-android/releases/tag/v4.0.4
+            - name: Configure pinned Android SDK command-line tools
+              if: steps.android_tools.outputs.ready != 'true'
+              uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+              with:
+                  cmdline-tools-version: '11076708'
+                  accept-android-sdk-licenses: 'true'
+                  log-accepted-android-sdk-licenses: 'false'
+                  packages: ''
+            - name: Install Android emulator SDK
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  exec > >(tee -a sites/test-results/android/sdk-setup.log) 2>&1
+                  test -c /dev/kvm
+                  sudo chmod a+rw /dev/kvm
+                  sdkmanager_bin="$(command -v sdkmanager)"
+                  avdmanager_bin="$(command -v avdmanager)"
+                  echo "SDK manager: $sdkmanager_bin"
+                  echo "AVD manager: $avdmanager_bin"
+                  grep -E '^[[:space:]]*Pkg\.Revision[[:space:]]*=[[:space:]]*12\.0[[:space:]]*$' "$(dirname "$sdkmanager_bin")/../source.properties"
+                  "$sdkmanager_bin" --version
+                  # CI uses runner's existing licenses; accept required install prompts only.
+                  # https://developer.android.com/tools/sdkmanager
+                  "$sdkmanager_bin" --sdk_root="${ANDROID_HOME:?}" --install 'platform-tools' 'emulator' 'system-images;android-35;google_apis_playstore;x86_64' < <(printf 'y\n%.0s' {1..10})
+                  test -x "$ANDROID_HOME/platform-tools/adb"
+                  test -x "$ANDROID_HOME/emulator/emulator"
+                  printf '%s\n' "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+                  # Keep AVD creation and emulator lookup in one explicit directory.
+                  export ANDROID_AVD_HOME="$RUNNER_TEMP/sites-android-avd"
+                  mkdir -p "$ANDROID_AVD_HOME"
+                  echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+                  printf 'no\n' | "$avdmanager_bin" create avd --force --name sites-ci --package 'system-images;android-35;google_apis_playstore;x86_64' --device pixel_6
+                  "$ANDROID_HOME/emulator/emulator" -list-avds | tee sites/test-results/android/avds.txt
+                  grep -Fx 'sites-ci' sites/test-results/android/avds.txt
+                  "$ANDROID_HOME/platform-tools/adb" version
+                  # Android's Ubuntu 24.04 runtime dependency list (do not install build toolchain).
+                  # https://android.googlesource.com/platform/external/qemu/+/refs/heads/emu-main-dev/android/docs/LINUX-DEV.md
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends libpulse0 libegl-mesa0 libglu1-mesa libxcb-keysyms1
+                  emulator_dir="$ANDROID_HOME/emulator"
+                  qemu_bin="$emulator_dir/qemu/linux-x86_64/qemu-system-x86_64"
+                  test -x "$qemu_bin"
+                  # Include the emulator's bundled GPU/Qt libraries in the diagnostic.
+                  # The actual launcher, which configures its own library path, remains the authoritative gate.
+                  LD_LIBRARY_PATH="$emulator_dir/lib64:$emulator_dir/lib64/qt/lib:$emulator_dir/lib64/gles_swiftshader:$emulator_dir/lib64/vulkan${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$qemu_bin" | tee sites/test-results/android/qemu-ldd.txt
+                  if grep -F 'not found' sites/test-results/android/qemu-ldd.txt; then
+                    echo 'Unresolved library links detected by ldd (see qemu-ldd.txt).'
+                  else
+                    echo 'No unresolved library links detected by ldd.'
+                  fi
+                  "$emulator_dir/emulator" -version
+            - name: Verify Android Chrome UI and QR
+              # Fail inside the step so diagnostics can upload even on a stalled
+              # emulator / browser, before the job's 35-minute cancellation.
+              run: timeout --kill-after=90s 26m bash sites/scripts/android-run.sh
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+              if: ${{ !cancelled() }}
+              with:
+                  name: sites-android-dummy-results
+                  path: sites/test-results/android/
+                  if-no-files-found: error
+                  retention-days: 7

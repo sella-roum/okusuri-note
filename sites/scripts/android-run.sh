@@ -3,6 +3,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 OUT="$PWD/test-results/android"
 mkdir -p "$OUT"
+# A phase breadcrumb survives a blocked subprocess. Internal deadlines fail
+# before the GitHub job deadline so failure diagnostics can be uploaded.
+phase() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$OUT/android-phases.log"; }
 # Refuse local execution: this harness owns its GitHub runner's ADB daemon.
 [[ "${GITHUB_ACTIONS:-}" == true ]] || { echo 'Android emulator harness requires a disposable GitHub Actions runner.' >&2; exit 1; }
 # Fresh test-only fixture DB. Never call the deployed Sites or existing GAS.
@@ -15,25 +18,56 @@ preview_pid=$!
 emu_pid=''
 adb_home=''
 cleanup() {
+  local status=$?
+  trap - EXIT
+  set +e
+  phase 'cleanup start'
   if [[ -n "$emu_pid" ]]; then
-    timeout 10 adb forward --remove tcp:9222 >/dev/null 2>&1 || true
-    timeout 10 adb reverse --remove tcp:4173 >/dev/null 2>&1 || true
-    timeout 10 adb emu kill >/dev/null 2>&1 || true
-    kill "$emu_pid" 2>/dev/null || true
-    wait "$emu_pid" 2>/dev/null || true
+    timeout --kill-after=5s 10s adb forward --remove tcp:9222 >/dev/null 2>&1
+    timeout --kill-after=5s 10s adb reverse --remove tcp:4173 >/dev/null 2>&1
+    phase 'request emulator shutdown'
+    timeout --kill-after=5s 10s adb emu kill >/dev/null 2>&1
+    kill -TERM "$emu_pid" 2>/dev/null
+    # The emulator logs a 20s graceful-shutdown allowance; reserve a little
+    # extra time, then reap/force-stop only this disposable runner's process.
+    for _ in $(seq 1 25); do
+      kill -0 "$emu_pid" 2>/dev/null || break
+      sleep 1
+    done
+    if kill -0 "$emu_pid" 2>/dev/null; then
+      phase 'emulator still running; send SIGKILL to disposable process'
+      kill -KILL "$emu_pid" 2>/dev/null
+      for _ in $(seq 1 2); do
+        kill -0 "$emu_pid" 2>/dev/null || break
+        sleep 1
+      done
+    fi
+    # Never block on a kernel-stuck emulator process; fail and let the
+    # disposable runner finish its own orphan cleanup.
+    if kill -0 "$emu_pid" 2>/dev/null; then
+      phase 'emulator failed to terminate'
+      [[ "$status" != 0 ]] || status=1
+    else
+      wait "$emu_pid" 2>/dev/null
+      phase 'emulator terminated'
+    fi
   fi
   if [[ -n "$adb_home" ]]; then
     # Only the disposable CI daemon has loaded this private key.
-    timeout 10 adb kill-server >/dev/null 2>&1 || true
+    timeout --kill-after=5s 10s adb kill-server >/dev/null 2>&1
     rm -rf -- "$adb_home"
   fi
   # Avoid putting even the ephemeral public key in retained diagnostics.
   if [[ -f "$OUT/emulator.log" ]]; then
     sed -i -E 's/(Sending adb public key).*/\1 [redacted]/;s/(androidboot\.qemu\.adb\.pubkey=).*/\1[redacted]/' "$OUT/emulator.log"
   fi
-  kill "$preview_pid" 2>/dev/null || true
+  kill "$preview_pid" 2>/dev/null
+  phase "cleanup complete; exit $status"
+  exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 # The Android CI runner is disposable. Prepare the same host RSA key before
 # starting the ADB daemon and emulator; otherwise emulator boot can inject a
 # key different from the one an auto-started ADB server uses.
@@ -61,32 +95,39 @@ test "$derived_public" = "$stored_public"
 unset derived_public stored_public
 export ADB_VENDOR_KEYS="$ANDROID_USER_HOME/adbkey"
 # Restart the disposable CI server to ensure the new environment/key is loaded.
-adb kill-server >/dev/null 2>&1 || true
-adb start-server
+phase 'ADB server startup'
+timeout --kill-after=5s 15s adb kill-server >/dev/null 2>&1 || true
+timeout --kill-after=5s 30s adb start-server
 echo 'ADB server started before emulator; keypair present (not logged).' | tee "$OUT/adb-startup.log"
-adb devices -l >>"$OUT/adb-startup.log"
+timeout --kill-after=5s 15s adb devices -l >>"$OUT/adb-startup.log"
+phase 'emulator startup'
 "${ANDROID_HOME:?}/emulator/emulator" -avd sites-ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -wipe-data -gpu swiftshader_indirect -camera-back emulated -camera-front emulated >"$OUT/emulator.log" 2>&1 &
 emu_pid=$!
 # Distinguish transport/authentication from Android boot. Keep a bounded wait
 # and report unauthorized/offline explicitly rather than a silent exit 124.
 echo 'Waiting for authorized Android emulator transport.' | tee -a "$OUT/adb-startup.log"
-if ! timeout 300 bash -c 'until [[ "$(adb get-state 2>/dev/null)" == device ]]; do adb devices -l; sleep 3; done' >>"$OUT/adb-startup.log" 2>&1; then
+if ! timeout --kill-after=5s 300 bash -c 'until [[ "$(adb get-state 2>/dev/null)" == device ]]; do adb devices -l; sleep 3; done' >>"$OUT/adb-startup.log" 2>&1; then
   adb devices -l | tee -a "$OUT/adb-startup.log"
   echo 'Android ADB transport did not reach authorized device state.' >&2
   exit 1
 fi
 echo 'ADB transport authorized; waiting for Android sys.boot_completed.' | tee -a "$OUT/adb-startup.log"
-if ! timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'; then
+if ! timeout --kill-after=5s 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'; then
   adb devices -l | tee -a "$OUT/adb-startup.log"
   echo 'Android guest boot did not complete.' >&2
   exit 1
 fi
 echo 'Android guest boot completed.' | tee -a "$OUT/adb-startup.log"
+phase 'guest setup and fixtures'
+# Bound individual guest commands as well; a healthy local fixture never needs
+# minutes for a single ADB call.
+ADB_BIN="$(command -v adb)"
+adb() { timeout --kill-after=5s 30s "$ADB_BIN" "$@"; }
 for i in $(seq 1 30); do
-  curl -fsS http://127.0.0.1:4173/ >/dev/null && break
+  curl --max-time 3 -fsS http://127.0.0.1:4173/ >/dev/null && break
   sleep 1
 done
-curl -fsS http://127.0.0.1:4173/ >/dev/null
+curl --max-time 3 -fsS http://127.0.0.1:4173/ >/dev/null
 adb shell input keyevent 82
 adb shell settings put system accelerometer_rotation 0
 adb shell settings put system user_rotation 0
@@ -123,12 +164,23 @@ for f in ../tests/fixtures/qr/*.png; do
   adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$remote" >>"$OUT/media-index.txt" 2>&1 || echo "Media scan request unavailable for $(basename "$f")" >>"$OUT/media-index.txt"
 done
 adb shell content query --uri content://media/external/images/media --projection _display_name:relative_path >>"$OUT/media-index.txt" 2>&1 || echo 'MediaStore query unavailable; DocumentsUI still required' >>"$OUT/media-index.txt"
-if ! node tests/android-chrome.mjs 2>&1 | tee "$OUT/results.txt"; then
-  adb exec-out screencap -p >"$OUT/failure-screen.png" || true
+phase 'browser tests start (bounded)'
+set +e
+timeout --kill-after=15s 18m node tests/android-chrome.mjs 2>&1 | tee "$OUT/results.txt"
+pipeline_status=("${PIPESTATUS[@]}")
+test_status=${pipeline_status[0]}
+if [[ "$test_status" == 0 && "${pipeline_status[1]}" != 0 ]]; then
+  test_status=${pipeline_status[1]}
+fi
+set -e
+phase "browser tests exit $test_status"
+if [[ "$test_status" != 0 ]]; then
+  # Use the actual executable; timeout cannot invoke a shell function.
+  timeout --kill-after=5s 15s "$ADB_BIN" exec-out screencap -p >"$OUT/failure-screen.png" || true
   # Disposable dummy emulator only: capture process death / activity routing /
   # renderer crash context, not full device logs. No session reinitialization.
-  timeout 15 adb logcat -d -v threadtime -s ActivityManager ActivityTaskManager lmkd chromium AndroidRuntime DEBUG >"$OUT/chrome-failure-logcat.txt" 2>&1 || true
-  timeout 10 adb shell dumpsys meminfo com.android.chrome >"$OUT/chrome-failure-meminfo.txt" 2>&1 || true
-  timeout 10 adb shell pidof com.android.chrome >"$OUT/chrome-failure-pids.txt" 2>&1 || true
-  exit 1
+  timeout --kill-after=5s 15s adb logcat -d -v threadtime -s ActivityManager ActivityTaskManager lmkd chromium AndroidRuntime DEBUG >"$OUT/chrome-failure-logcat.txt" 2>&1 || true
+  timeout --kill-after=5s 10s adb shell dumpsys meminfo com.android.chrome >"$OUT/chrome-failure-meminfo.txt" 2>&1 || true
+  timeout --kill-after=5s 10s adb shell pidof com.android.chrome >"$OUT/chrome-failure-pids.txt" 2>&1 || true
+  exit "$test_status"
 fi

@@ -140,7 +140,9 @@ async function shot(name) {
         image = Buffer.from(data, 'base64');
     } catch {
         image = execFileSync('adb', ['exec-out', 'screencap', '-p'], {
-            maxBuffer: 20 * 1024 * 1024
+            maxBuffer: 20 * 1024 * 1024,
+            timeout: 15000,
+            killSignal: 'SIGKILL'
         });
     }
     await writeFile(new URL(name + '.png', output), image);
@@ -154,6 +156,7 @@ function adb(...args) {
     return execFileSync('adb', args, {
         encoding: 'utf8',
         timeout: 15000,
+        killSignal: 'SIGKILL',
         maxBuffer: 2 * 1024 * 1024
     });
 }
@@ -902,11 +905,11 @@ try {
     console.log(
         'PASS simulated camera: deny, continuous independent QR and duplicate, reversed SA and duplicate, explicit stop retention/release, pending-request cancel/release'
     );
-    execFileSync('adb', ['shell', 'settings', 'put', 'system', 'user_rotation', '1']);
+    adb('shell', 'settings', 'put', 'system', 'user_rotation', '1');
     await until(() => evaluate('innerWidth>innerHeight'), 'landscape rotation');
     await noOverflow();
     await shot('landscape');
-    execFileSync('adb', ['shell', 'settings', 'put', 'system', 'user_rotation', '0']);
+    adb('shell', 'settings', 'put', 'system', 'user_rotation', '0');
     await until(() => evaluate('innerWidth<innerHeight'), 'portrait rotation');
     await noOverflow();
     console.log('PASS Android native viewport portrait/landscape, no horizontal overflow');
@@ -923,5 +926,26 @@ try {
     } catch {}
     throw error;
 } finally {
-    ws.close();
+    // The CI browser target is disposable, but the CDP connection must close
+    // before Node exits. Do not let a dead browser strand the entire job.
+    console.log('Android browser harness: closing CDP socket');
+    if (ws.readyState !== WebSocket.CLOSED) {
+        let timer;
+        try {
+            await new Promise((resolve, reject) => {
+                timer = setTimeout(() => reject(Error('CDP close handshake timed out')), 5000);
+                ws.addEventListener('close', resolve, { once: true });
+                ws.close();
+            });
+        } catch (error) {
+            // Node's WebSocket exposes no force-terminate API. A stuck closing
+            // socket is a harness failure, not a test success.
+            const { writeSync } = await import('node:fs');
+            writeSync(2, error.message + '\n');
+            process.exit(1);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    console.log('Android browser harness: CDP socket closed');
 }
