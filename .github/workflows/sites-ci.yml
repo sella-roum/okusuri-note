@@ -1,0 +1,61 @@
+name: Sites CI
+on:
+  push:
+    branches: [main, feat/sites-port-ci]
+    paths: ['sites/**', 'tests/fixtures/qr/**', 'package.json', 'package-lock.json', '.node-version', '.github/workflows/sites-ci.yml']
+  pull_request:
+    paths: ['sites/**', 'tests/fixtures/qr/**', 'package.json', 'package-lock.json', '.node-version', '.github/workflows/sites-ci.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sites-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  sites-static-unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - run: node scripts/check-runtime.js
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm --prefix sites run build
+      - run: npm --prefix sites run validate
+      - run: npm --prefix sites test
+      - name: Check source syntax (including browser harness)
+        run: |
+          find sites/server sites/scripts sites/tests sites/web -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -n1 node --check
+  sites-browser:
+    name: Sites browser (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+    env:
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - run: node scripts/check-runtime.js
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm --prefix sites run build
+      - run: npx --no-install playwright install --with-deps "${{ matrix.engine }}"
+      - run: npx --no-install playwright test --config sites/tests/playwright-config.mjs --project "${{ matrix.engine }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
+        with:
+          name: sites-browser-${{ matrix.engine }}
+          path: sites/test-results/
+          if-no-files-found: error
+          retention-days: 7

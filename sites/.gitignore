@@ -1,0 +1,11 @@
+dist/
+site.tar.gz
+
+.preview-data/
+test-results/
+
+# Generated assets and local deployment metadata (never commit)
+/web/qr-decoder.js
+/docs/ZXing-LICENSE.txt
+/.openai/hosting.local.json
+/docs/sites-test-results.txt
