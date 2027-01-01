@@ -5,7 +5,7 @@ const outputDir = fileURLToPath(new URL('../test-results/', import.meta.url));
 
 export default defineConfig({
     testDir: '.',
-    testMatch: 'playwright-browser.spec.mjs',
+    testMatch: ['playwright-browser.spec.mjs', 'playwright-ux.spec.mjs'],
     timeout: 90000,
     expect: { timeout: 15000 },
     forbidOnly: true,
