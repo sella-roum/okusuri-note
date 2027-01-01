@@ -20,27 +20,96 @@ async function until(fn, description, timeout = 30000) {
 }
 let ws;
 async function target() {
-    return until(
-        async () => {
-            try {
-                const res = await fetch('http://127.0.0.1:9222/json/list', {
-                    signal: AbortSignal.timeout(3000)
-                });
-                const tabs = await res.json();
+    // Before the first app session exists, a fresh Android Chrome profile can
+    // show its own notification promotion over the New Tab page and swallow
+    // the initial VIEW intent. Dismiss only that exact known optional UI.
+    let dismissed = false,
+        relaunched = false,
+        lastUiAt = 0,
+        lastUiXml = '',
+        lastTabs = [],
+        lastFetchError = '';
+    try {
+        return await until(
+            async () => {
+                if (!dismissed && Date.now() - lastUiAt >= 3000) {
+                    lastUiAt = Date.now();
+                    let tree;
+                    try {
+                        tree = readUi();
+                        lastUiXml = tree.xml;
+                    } catch {
+                        // UIAutomator can return no root during activity startup.
+                    }
+                    if (tree && (await dismissChromeNotice(tree))) {
+                        dismissed = true;
+                        await delay(1200);
+                    }
+                }
+                let tabs;
+                try {
+                    const res = await fetch('http://127.0.0.1:9222/json/list', {
+                        signal: AbortSignal.timeout(3000)
+                    });
+                    if (!res.ok) throw Error('CDP list HTTP ' + res.status);
+                    tabs = await res.json();
+                    lastFetchError = '';
+                    lastTabs = tabs
+                        .filter((t) => t.type === 'page')
+                        .map((t) => ({
+                            id: t.id,
+                            local: t.url.startsWith(origin + '/'),
+                            newtab: /^(?:chrome(?:-native)?:\/\/newtab\/?|about:blank)$/.test(t.url)
+                        }));
+                } catch (error) {
+                    lastFetchError = error.message;
+                    return false;
+                }
                 const page = tabs.find(
                     (t) =>
                         t.type === 'page' &&
                         t.url.startsWith(origin + '/') &&
                         t.webSocketDebuggerUrl
                 );
-                return page?.webSocketDebuggerUrl?.replace(/^ws:\/\/[^/]+/, 'ws://127.0.0.1:9222');
-            } catch {
+                if (page)
+                    return page.webSocketDebuggerUrl.replace(
+                        /^ws:\/\/[^/]+/,
+                        'ws://127.0.0.1:9222'
+                    );
+                if (dismissed && !relaunched) {
+                    // No local target after dismissing known startup prompt:
+                    // reissue the exact same local VIEW intent once, before any
+                    // test action, and never restore/retry a running app session.
+                    relaunched = true;
+                    console.log(
+                        'Startup: notification promotion dismissed; local target absent, resend local VIEW intent once'
+                    );
+                    adb(
+                        'shell',
+                        'am',
+                        'start',
+                        '-W',
+                        '-a',
+                        'android.intent.action.VIEW',
+                        '-d',
+                        origin + '/',
+                        '-p',
+                        'com.android.chrome'
+                    );
+                }
+                await delay(1000);
                 return false;
-            }
-        },
-        'Android Chrome local preview tab',
-        90000
-    );
+            },
+            'Android Chrome local preview tab',
+            90000
+        );
+    } finally {
+        await writeFile(
+            new URL('chrome-startup-targets.json', output),
+            JSON.stringify({ dismissed, relaunched, lastTabs, lastFetchError }, null, 2)
+        );
+        if (lastUiXml) await writeFile(new URL('chrome-startup-last.xml', output), lastUiXml);
+    }
 }
 const tab = await target();
 const targetId = tab.split('/').at(-1);
@@ -220,30 +289,38 @@ function documentCard(nodes, title) {
     );
 }
 
-async function dismissChromeNotice() {
-    // Only the optional in-app notification promotion seen on the fresh CI emulator.
-    // Do not grant notification access or click unknown prompts.
-    let tree;
-    try {
-        tree = readUi();
-    } catch {
-        return;
-    }
+function chromeNoticeControl(nodes) {
+    // Explicit package + exact known promotion text. Never trigger a generic
+    // permission dialog or select Continue / Allow.
+    const chrome = nodes.filter((n) => n.pkg === 'com.android.chrome');
     if (
-        tree.nodes.some(
-            (n) =>
-                n.pkg === 'com.android.chrome' &&
-                (n.text + n.desc).includes('Chrome notifications make things easier')
-        )
+        !chrome.some((n) => (n.text + n.desc).includes('Chrome notifications make things easier'))
     ) {
-        const no = labeled(
-            tree.nodes.filter((n) => n.pkg === 'com.android.chrome'),
-            ['No thanks']
-        );
-        assert.ok(no, 'Chrome notification promotion shown but dismiss button missing');
-        nativeTap(no);
-        await delay(300);
+        return null;
     }
+    const control = chrome.find(
+        (n) => (n.text === 'No thanks' || n.desc === 'No thanks') && n.enabled && n.bounds
+    );
+    assert.ok(control, 'Chrome notification promotion shown but dismiss button missing');
+    return control;
+}
+
+async function dismissChromeNotice(tree) {
+    // May execute before CDP target selection. No dependency on initialized
+    // CDP state or later lexical declarations.
+    if (!tree) {
+        try {
+            tree = readUi();
+        } catch {
+            return false;
+        }
+    }
+    const no = chromeNoticeControl(tree.nodes);
+    if (!no) return false;
+    console.log('Dismiss known Chrome notification promotion: No thanks');
+    nativeTap(no);
+    await delay(300);
+    return true;
 }
 async function probeDirectFile() {
     // Reproduce the old CDP pathname route in an independent input, not the
@@ -718,6 +795,7 @@ try {
     await cdp('Page.enable');
     await cdp('Runtime.enable');
     await cdp('Inspector.enable');
+    await dismissChromeNotice();
     await text('#nav', 'お薬手帳');
     await evaluate('window.qaSessionMarker=' + JSON.stringify(sessionMarker));
     const info = await evaluate(
