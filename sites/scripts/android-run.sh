@@ -58,7 +58,12 @@ for f in ../tests/fixtures/qr/*.png; do
   actual="$(adb shell sha256sum "$remote" | tr -d '\r' | awk '{print $1}')"
   test "$expected" = "$actual"
   printf '%s %s\n' "$expected" "$(basename "$f")" >>"$OUT/device-fixture-sha256.txt"
+  # ADB push does not necessarily index an image in Android MediaStore.
+  # The native DocumentsUI path can still select the original by name; this is
+  # a diagnostic scan request for the alternative Android Photo Picker.
+  adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$remote" >>"$OUT/media-index.txt" 2>&1 || echo "Media scan request unavailable for $(basename "$f")" >>"$OUT/media-index.txt"
 done
+adb shell content query --uri content://media/external/images/media --projection _display_name:relative_path >>"$OUT/media-index.txt" 2>&1 || echo 'MediaStore query unavailable; DocumentsUI still required' >>"$OUT/media-index.txt"
 if ! node tests/android-chrome.mjs 2>&1 | tee "$OUT/results.txt"; then
   adb exec-out screencap -p >"$OUT/failure-screen.png" || true
   exit 1

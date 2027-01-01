@@ -241,7 +241,9 @@ async function file(name) {
     console.log('Open native Android picker for ' + name);
     await tap(sel(imageSelector));
     let clickedFile = false,
+        choseMediaPicker = false,
         choseBrowse = false,
+        openedMediaMenu = false,
         scrolls = 0,
         folderOpened = false,
         rootOpened = false;
@@ -266,12 +268,27 @@ async function file(name) {
                 const { nodes } = tree;
                 const nativeNodes = nodes.filter(
                     (n) =>
-                        /documentsui|photopicker|mediaprovider|intentresolver/.test(n.pkg) ||
+                        /documentsui|photopicker|mediaprovider|providers\.media|intentresolver/.test(
+                            n.pkg
+                        ) ||
                         n.pkg === 'android' ||
                         n.pkg === 'com.android.chrome'
                 );
-                // The general image/CSV input normally opens DocumentsUI.
-                // If Chrome offers a chooser, choose Files/Browse, never Photos sign-in.
+                // Android 15 Chrome's observed chooser offers Camera / Camcorder /
+                // Media picker. Choose Media picker, never either Camera action.
+                const mediaPicker = labeled(
+                    nativeNodes.filter((n) => n.pkg === 'com.android.intentresolver'),
+                    ['Media picker']
+                );
+                if (mediaPicker && !choseMediaPicker && !clickedFile) {
+                    console.log('Native picker: Media picker (Android intent resolver)');
+                    nativeTap(mediaPicker);
+                    choseMediaPicker = true;
+                    return false;
+                }
+                // Android Photo Picker can forward ACTION_GET_CONTENT to DocumentsUI,
+                // where original filenames are available. Never choose by thumbnail.
+                // https://android.googlesource.com/platform/packages/providers/MediaProvider/+/master/src/com/android/providers/media/photopicker/PhotoPickerActivity.java
                 const chooseFiles = labeled(nativeNodes, [
                     'Files',
                     'Browse',
@@ -284,6 +301,18 @@ async function file(name) {
                     choseBrowse = true;
                     return false;
                 }
+                const mediaNodes = nativeNodes.filter((n) =>
+                    /photopicker|mediaprovider|providers\.media/.test(n.pkg)
+                );
+                const mediaMenu = mediaNodes.find(
+                    (n) => n.desc === 'More options' || /id\/(?:overflow|menu_more)$/.test(n.id)
+                );
+                if (mediaMenu && !openedMediaMenu && !choseBrowse && !clickedFile) {
+                    console.log('Native picker: open media picker menu');
+                    nativeTap(mediaMenu);
+                    openedMediaMenu = true;
+                    return false;
+                }
                 const exact = labeled(nativeNodes, [name]);
                 if (exact && !clickedFile) {
                     console.log('Native picker: selecting ' + name);
@@ -292,11 +321,10 @@ async function file(name) {
                     return false;
                 }
                 if (clickedFile) {
-                    const confirm = labeled(
-                        nativeNodes.filter((n) =>
-                            /documentsui|photopicker|mediaprovider/.test(n.pkg)
-                        ),
-                        ['Open', 'Select', 'Done', 'Add']
+                    const confirm = nativeNodes.find(
+                        (n) =>
+                            /documentsui|photopicker|mediaprovider|providers\.media/.test(n.pkg) &&
+                            /^(?:Open|Select|Done|Add)(?: \(\d+\))?$/.test(n.text || n.desc)
                     );
                     if (confirm) {
                         nativeTap(confirm);

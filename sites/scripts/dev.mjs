@@ -1,5 +1,6 @@
 // Local dummy preview only. Never bundled/deployed, and never opens real data.
 import http from 'node:http';
+import { previewBody } from './preview-notice.mjs';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,9 +29,9 @@ const server=http.createServer(async (req,res)=>{
   const init={method:req.method,headers};
   if(!['GET','HEAD'].includes(req.method)){init.body=req;init.duplex='half'}
   const response=await worker.fetch(new Request(requestUrl,init),env);
-  res.writeHead(response.status,Object.fromEntries(response.headers));
-  if(req.method==='HEAD'){res.end();return}
-  res.end(Buffer.from(await response.arrayBuffer()));
+  const preview=await previewBody(response,req.method);
+  res.writeHead(response.status,Object.fromEntries(preview.headers));
+  res.end(preview.body);
  }catch{res.writeHead(500,{'Content-Type':'text/plain','Cache-Control':'no-store'});res.end('Preview error')}
 });
 server.listen(PORT,'127.0.0.1',()=>console.log('Local dummy preview ready on http://127.0.0.1:'+PORT));

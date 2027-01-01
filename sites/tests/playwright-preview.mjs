@@ -1,5 +1,6 @@
 // Test-only server. Each test gets its own in-memory SQLite DB. Never deploy it.
 import http from 'node:http';
+import { previewBody } from '../scripts/preview-notice.mjs';
 import { once } from 'node:events';
 import worker from '../dist/server/index.js';
 import { createTestDb } from './store-test-d1.mjs';
@@ -23,8 +24,9 @@ export async function startPreview() {
                 init.duplex = 'half';
             }
             const response = await worker.fetch(new Request(new URL(req.url, origin), init), env);
-            res.writeHead(response.status, Object.fromEntries(response.headers));
-            res.end(req.method === 'HEAD' ? undefined : Buffer.from(await response.arrayBuffer()));
+            const preview = await previewBody(response, req.method);
+            res.writeHead(response.status, Object.fromEntries(preview.headers));
+            res.end(preview.body);
         } catch {
             res.writeHead(500);
             res.end('Test preview failed');
