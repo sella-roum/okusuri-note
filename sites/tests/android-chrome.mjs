@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 const origin = 'http://127.0.0.1:4173';
 const output = new URL('../test-results/android/', import.meta.url);
@@ -127,22 +128,260 @@ async function shot(name) {
 const count = (n) => text('#page', '取り込み候補 ' + n + ' 件');
 const status = (str) => text('#status', str);
 const sel = (s) => `document.querySelector(${JSON.stringify(s)})`;
-async function file(name) {
+const imageSelector = 'input[aria-label="QR画像・CSVファイル"]';
+const fixture = (name) => new URL('../../tests/fixtures/qr/' + name, import.meta.url);
+function adb(...args) {
+    return execFileSync('adb', args, {
+        encoding: 'utf8',
+        timeout: 15000,
+        maxBuffer: 2 * 1024 * 1024
+    });
+}
+function parseUi(xml) {
+    return [...xml.matchAll(/<node\b[^>]*>/g)].map(([node]) => {
+        const attr = (key) => node.match(new RegExp('(?:^|\\s)' + key + '="([^"]*)"'))?.[1] ?? '';
+        const b = attr('bounds').match(/\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);
+        return {
+            text: attr('text'),
+            desc: attr('content-desc'),
+            id: attr('resource-id'),
+            pkg: attr('package'),
+            scrollable: attr('scrollable') === 'true',
+            bounds: b?.slice(1).map(Number)
+        };
+    });
+}
+function readUi() {
+    const xml = adb(
+        'shell',
+        'rm -f /sdcard/sites-qa-window.xml && uiautomator dump --compressed /sdcard/sites-qa-window.xml >/dev/null && cat /sdcard/sites-qa-window.xml'
+    );
+    return { xml, nodes: parseUi(xml) };
+}
+function nativeTap(node) {
+    assert.ok(node?.bounds, 'native UI control bounds missing');
+    const [x1, y1, x2, y2] = node.bounds;
+    assert.ok(x2 > x1 && y2 > y1, 'native UI control must be visible');
+    adb(
+        'shell',
+        'input',
+        'tap',
+        String(Math.round((x1 + x2) / 2)),
+        String(Math.round((y1 + y2) / 2))
+    );
+}
+const labeled = (nodes, names) =>
+    nodes.find((n) => names.includes(n.text) || names.includes(n.desc));
+async function dismissChromeNotice() {
+    // Only the optional in-app notification promotion seen on the fresh CI emulator.
+    // Do not grant notification access or click unknown prompts.
+    let tree;
+    try {
+        tree = readUi();
+    } catch {
+        return;
+    }
+    if (
+        tree.nodes.some(
+            (n) =>
+                n.pkg === 'com.android.chrome' &&
+                (n.text + n.desc).includes('Chrome notifications make things easier')
+        )
+    ) {
+        const no = labeled(
+            tree.nodes.filter((n) => n.pkg === 'com.android.chrome'),
+            ['No thanks']
+        );
+        assert.ok(no, 'Chrome notification promotion shown but dismiss button missing');
+        nativeTap(no);
+        await delay(300);
+    }
+}
+async function probeDirectFile() {
+    // Reproduce the old CDP pathname route in an independent input, not the
+    // production form. Separates an inaccessible Android file from QR decoding.
     await evaluate(
-        "document.querySelector('#status').textContent='QA image selection pending';true"
+        "(()=>{const input=document.createElement('input');input.type='file';input.id='qaPathProbe';input.hidden=true;document.body.append(input);return true;})()"
     );
     const { root } = await cdp('DOM.getDocument');
     const { nodeId } = await cdp('DOM.querySelector', {
         nodeId: root.nodeId,
-        selector: 'input[aria-label="QR画像・CSVファイル"]'
+        selector: '#qaPathProbe'
     });
-    assert.ok(nodeId, 'Image input present');
-    // This bypasses Android's picker, but the selected file is really read
-    // from Android storage by Chrome and decoded by the production client.
-    await cdp('DOM.setFileInputFiles', {
-        nodeId,
-        files: ['/sdcard/Download/sites-qr-tests/' + name]
-    });
+    let result;
+    try {
+        await cdp('DOM.setFileInputFiles', {
+            nodeId,
+            files: ['/sdcard/Download/sites-qr-tests/utf8.png']
+        });
+        result = await evaluate(
+            `(async()=>{const f=document.querySelector('#qaPathProbe').files[0];const result={name:f?.name,size:f?.size};try{const bytes=await f.arrayBuffer();result.readableBytes=bytes.byteLength;result.sha256=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');}catch(e){result.readError=e.name;}try{const bitmap=await createImageBitmap(f);result.bitmap=[bitmap.width,bitmap.height];bitmap.close();}catch(e){result.bitmapError=e.name;}document.querySelector('#qaPathProbe').remove();return result;})()`
+        );
+    } catch (error) {
+        result = { cdpError: error.message };
+        await evaluate("document.querySelector('#qaPathProbe')?.remove();true");
+    }
+    const expected = createHash('sha256')
+        .update(await readFile(fixture('utf8.png')))
+        .digest('hex');
+    console.log(
+        'CDP pathname probe (dummy only): ' +
+            JSON.stringify({ ...result, expectedHashMatches: result.sha256 === expected })
+    );
+    await writeFile(
+        new URL('cdp-path-probe.json', output),
+        JSON.stringify({ ...result, expectedHashMatches: result.sha256 === expected }, null, 2)
+    );
+}
+async function file(name) {
+    await dismissChromeNotice();
+    await evaluate(
+        `(()=>{window.qaSelected=null;window.qaSelectionObserved=false;document.querySelector('#status').textContent='QA native image selection pending';const input=document.querySelector(${JSON.stringify(imageSelector)});if(!input)throw Error('Image input missing');input.addEventListener('change',async event=>{const f=event.target.files[0];if(!f)return;window.qaSelectionObserved=true;const result={name:f.name,size:f.size,inputHadValue:!!input.value};const digest=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');try{const firstRead=f.arrayBuffer();result.sha256=await digest(await firstRead);}catch(e){result.readError=e.name;}result.inputClearedBeforeSecondRead=input.value==='';try{result.sha256AfterReset=await digest(await f.arrayBuffer());}catch(e){result.afterResetReadError=e.name;}try{const bitmap=await createImageBitmap(f);result.bitmap=[bitmap.width,bitmap.height];bitmap.close();}catch(e){result.bitmapError=e.name;}window.qaSelected=result;},{capture:true,once:true});return true;})()`
+    );
+    console.log('Open native Android picker for ' + name);
+    await tap(sel(imageSelector));
+    let clickedFile = false,
+        choseBrowse = false,
+        scrolls = 0,
+        folderOpened = false,
+        rootOpened = false;
+    let lastXml = '';
+    try {
+        await until(
+            async () => {
+                // Inspect native controls before calling CDP: Android Chrome can be
+                // backgrounded while DocumentsUI is in the foreground.
+                let tree;
+                try {
+                    tree = readUi();
+                    lastXml = tree.xml;
+                } catch {
+                    if (clickedFile) {
+                        try {
+                            if (await evaluate('!!window.qaSelected')) return true;
+                        } catch {}
+                    }
+                    return false;
+                }
+                const { nodes } = tree;
+                const nativeNodes = nodes.filter(
+                    (n) =>
+                        /documentsui|photopicker|mediaprovider|intentresolver/.test(n.pkg) ||
+                        n.pkg === 'android' ||
+                        n.pkg === 'com.android.chrome'
+                );
+                // The general image/CSV input normally opens DocumentsUI.
+                // If Chrome offers a chooser, choose Files/Browse, never Photos sign-in.
+                const chooseFiles = labeled(nativeNodes, [
+                    'Files',
+                    'Browse',
+                    'Browse…',
+                    'Browse...'
+                ]);
+                if (chooseFiles && !clickedFile && !choseBrowse) {
+                    console.log('Native picker: ' + (chooseFiles.text || chooseFiles.desc));
+                    nativeTap(chooseFiles);
+                    choseBrowse = true;
+                    return false;
+                }
+                const exact = labeled(nativeNodes, [name]);
+                if (exact && !clickedFile) {
+                    console.log('Native picker: selecting ' + name);
+                    nativeTap(exact);
+                    clickedFile = true;
+                    return false;
+                }
+                if (clickedFile) {
+                    const confirm = labeled(
+                        nativeNodes.filter((n) =>
+                            /documentsui|photopicker|mediaprovider/.test(n.pkg)
+                        ),
+                        ['Open', 'Select', 'Done', 'Add']
+                    );
+                    if (confirm) {
+                        nativeTap(confirm);
+                        return false;
+                    }
+                    // Only now ask Chrome whether selected File is available.
+                    // A background renderer may be temporarily inaccessible.
+                    try {
+                        if (await evaluate('!!window.qaSelected')) return true;
+                    } catch (error) {
+                        console.log('Waiting for Chrome after native picker: ' + error.message);
+                    }
+                    return false;
+                }
+                const folder = labeled(nativeNodes, ['sites-qr-tests']);
+                if (folder && !folderOpened) {
+                    console.log('Native picker: open fixture folder');
+                    nativeTap(folder);
+                    folderOpened = true;
+                    return false;
+                }
+                const downloads = labeled(nativeNodes, ['Downloads', 'Download']);
+                if (downloads && !rootOpened) {
+                    console.log('Native picker: open Downloads');
+                    nativeTap(downloads);
+                    rootOpened = true;
+                    return false;
+                }
+                const roots =
+                    nativeNodes.find(
+                        (n) =>
+                            /(?:^|:)id\/(?:roots_toolbar|navigation_button)$/.test(n.id) && n.desc
+                    ) ||
+                    nativeNodes.find(
+                        (n) =>
+                            /Show roots|Open navigation drawer/i.test(n.desc) ||
+                            /toolbar.*navigation/.test(n.id)
+                    );
+                if (roots && !rootOpened) {
+                    nativeTap(roots);
+                    return false;
+                }
+                const list = nativeNodes.find(
+                    (n) => n.scrollable && n.bounds && /documentsui/.test(n.pkg)
+                );
+                if (list && scrolls < 3) {
+                    const [x1, y1, x2, y2] = list.bounds;
+                    const x = Math.round((x1 + x2) / 2),
+                        start = Math.round(y1 + (y2 - y1) * 0.8),
+                        end = Math.round(y1 + (y2 - y1) * 0.2);
+                    adb(
+                        'shell',
+                        'input',
+                        'swipe',
+                        String(x),
+                        String(start),
+                        String(x),
+                        String(end),
+                        '300'
+                    );
+                    scrolls += 1;
+                }
+                return false;
+            },
+            'native Android DocumentsUI selection of ' + name,
+            60000
+        );
+    } catch (error) {
+        await writeFile(new URL('native-picker-last.xml', output), lastXml);
+        throw error;
+    }
+    const result = await evaluate('window.qaSelected');
+    const bytes = await readFile(fixture(name));
+    console.log('Native picker File/bitmap diagnostic: ' + JSON.stringify(result));
+    assert.equal(result.name, name, 'Android picker returned unexpected file');
+    assert.equal(result.size, bytes.length, 'Android picker File size');
+    assert.equal(
+        result.sha256,
+        createHash('sha256').update(bytes).digest('hex'),
+        'Android picker File bytes: ' + JSON.stringify(result)
+    );
+    const diagnostic = await evaluate("document.querySelector('#status').textContent");
+    console.log(
+        'Native picker byte match: ' + name + ' (' + bytes.length + ' bytes), status: ' + diagnostic
+    );
 }
 async function clearCandidates() {
     // Accept the native confirm only when Chrome reports it open. CDP input
@@ -207,6 +446,20 @@ try {
     await count(0);
     await noOverflow();
     await shot('portrait-before-qr');
+    await dismissChromeNotice();
+    try {
+        await probeDirectFile();
+    } catch (error) {
+        console.log('CDP pathname probe could not complete: ' + error.message);
+        await writeFile(
+            new URL('cdp-path-probe.json', output),
+            JSON.stringify({ probeFailure: error.message }, null, 2)
+        );
+        // The native picker test remains mandatory and unaffected.
+        try {
+            await evaluate("document.querySelector('#qaPathProbe')?.remove();true");
+        } catch {}
+    }
     await file('utf8.png');
     await count(1);
     await status('読み取り完了：1件');
@@ -242,7 +495,7 @@ try {
     await text('#page', '架空錠A');
     await clearCandidates();
     console.log(
-        'PASS Android image input: decode, duplicate, next, analysis, clear, out-of-order structured append, Shift_JIS'
+        'PASS Android native file picker: byte-level input, decode, duplicate, next, analysis, clear, out-of-order structured append, Shift_JIS'
     );
 
     // Test real browser API/native camera stream with virtual emulator hardware.
@@ -332,8 +585,17 @@ try {
     await noOverflow();
     console.log('PASS Android native viewport portrait/landscape, no horizontal overflow');
     console.log(
-        'NOT TESTED: physical phone optical camera, native picker, actual OS/browser permission dialog, production auth/storage; iOS Safari.'
+        'NOT TESTED: physical phone optical camera, actual OS/browser camera permission dialog, production auth/storage; iOS Safari.'
     );
+} catch (error) {
+    try {
+        console.error(
+            'Final app status:',
+            await evaluate("document.querySelector('#status')?.textContent")
+        );
+        await shot('failure-page');
+    } catch {}
+    throw error;
 } finally {
     ws.close();
 }

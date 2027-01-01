@@ -35,6 +35,13 @@ adb shell settings put system screen_off_timeout 2147483647
 adb shell pm path com.android.chrome | grep -q '^package:'
 adb shell dumpsys package com.android.chrome | awk '/versionName=/ && !seen++ {print}' >"$OUT/chrome-version.txt"
 adb shell getprop ro.build.version.release >"$OUT/android-version.txt"
+# System images default to en-US (the picker has English labels). Record actual
+# locale instead of changing device language on the running image.
+{
+  adb shell getprop persist.sys.locale
+  adb shell getprop ro.product.locale
+  adb shell settings get system system_locales
+} >"$OUT/android-locale.txt"
 adb shell pm grant com.android.chrome android.permission.CAMERA
 adb shell am set-debug-app --persistent com.android.chrome || echo 'Chrome release may ignore debug command-line flags'
 adb shell am force-stop com.android.chrome
@@ -44,7 +51,14 @@ adb reverse tcp:4173 tcp:4173
 adb forward tcp:9222 localabstract:chrome_devtools_remote
 adb shell am start -W -a android.intent.action.VIEW -d 'http://127.0.0.1:4173/' -p com.android.chrome
 adb shell mkdir -p /sdcard/Download/sites-qr-tests
-for f in ../tests/fixtures/qr/*.png; do adb push "$f" /sdcard/Download/sites-qr-tests/ >/dev/null; done
+for f in ../tests/fixtures/qr/*.png; do
+  remote="/sdcard/Download/sites-qr-tests/$(basename "$f")"
+  adb push "$f" "$remote" >/dev/null
+  expected="$(sha256sum "$f" | awk '{print $1}')"
+  actual="$(adb shell sha256sum "$remote" | tr -d '\r' | awk '{print $1}')"
+  test "$expected" = "$actual"
+  printf '%s %s\n' "$expected" "$(basename "$f")" >>"$OUT/device-fixture-sha256.txt"
+done
 if ! node tests/android-chrome.mjs 2>&1 | tee "$OUT/results.txt"; then
   adb exec-out screencap -p >"$OUT/failure-screen.png" || true
   exit 1
