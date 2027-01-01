@@ -118,7 +118,22 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -list-avds | tee sites/test-results/android/avds.txt
           grep -Fx 'sites-ci' sites/test-results/android/avds.txt
           "$ANDROID_HOME/platform-tools/adb" version
-          "$ANDROID_HOME/emulator/emulator" -version
+          # Android's Ubuntu 24.04 runtime dependency list (do not install build toolchain).
+          # https://android.googlesource.com/platform/external/qemu/+/refs/heads/emu-main-dev/android/docs/LINUX-DEV.md
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpulse0 libegl-mesa0 libglu1-mesa libxcb-keysyms1
+          emulator_dir="$ANDROID_HOME/emulator"
+          qemu_bin="$emulator_dir/qemu/linux-x86_64/qemu-system-x86_64"
+          test -x "$qemu_bin"
+          # Include the emulator's bundled GPU/Qt libraries in the diagnostic.
+          # The actual launcher, which configures its own library path, remains the authoritative gate.
+          LD_LIBRARY_PATH="$emulator_dir/lib64:$emulator_dir/lib64/qt/lib:$emulator_dir/lib64/gles_swiftshader:$emulator_dir/lib64/vulkan${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$qemu_bin" | tee sites/test-results/android/qemu-ldd.txt
+          if grep -F 'not found' sites/test-results/android/qemu-ldd.txt; then
+            echo 'Unresolved library links detected by ldd (see qemu-ldd.txt).'
+          else
+            echo 'No unresolved library links detected by ldd.'
+          fi
+          "$emulator_dir/emulator" -version
       - name: Verify Android Chrome UI and QR
         run: bash sites/scripts/android-run.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
