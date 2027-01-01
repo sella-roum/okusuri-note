@@ -101,7 +101,7 @@ timeout --kill-after=5s 30s adb start-server
 echo 'ADB server started before emulator; keypair present (not logged).' | tee "$OUT/adb-startup.log"
 timeout --kill-after=5s 15s adb devices -l >>"$OUT/adb-startup.log"
 phase 'emulator startup'
-"${ANDROID_HOME:?}/emulator/emulator" -avd sites-ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -wipe-data -gpu swiftshader_indirect -camera-back emulated -camera-front emulated >"$OUT/emulator.log" 2>&1 &
+"${ANDROID_HOME:?}/emulator/emulator" -avd sites-ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -wipe-data -memory 4096 -gpu swiftshader_indirect -camera-back emulated -camera-front emulated >"$OUT/emulator.log" 2>&1 &
 emu_pid=$!
 # Distinguish transport/authentication from Android boot. Keep a bounded wait
 # and report unauthorized/offline explicitly rather than a silent exit 124.
@@ -123,6 +123,37 @@ phase 'guest setup and fixtures'
 # minutes for a single ADB call.
 ADB_BIN="$(command -v adb)"
 adb() { timeout --kill-after=5s 30s "$ADB_BIN" "$@"; }
+# This test-only device uses the local host server via adb reverse. Do not let
+# the Play-enabled fresh guest download/update unrelated packages during tests.
+# AOSP's own DeviceSetup uses svc data/wifi disable for isolated test devices.
+# https://android.googlesource.com/platform/tools/tradefederation/+/refs/heads/main/src/com/android/tradefed/targetprep/DeviceSetup.java
+phase 'isolate disposable Android guest network'
+adb shell svc wifi disable
+adb shell svc data disable
+# No default network means the guest cannot use ordinary external connectivity.
+# Confirm the actual ConnectivityService state, not just the requested setting.
+# https://android.googlesource.com/platform/packages/modules/Connectivity/+/5eb96faaf63dc953cd2192db5706eafd013311d1/service/src/com/android/server/ConnectivityService.java
+offline=false
+for _ in $(seq 1 15); do
+  adb shell dumpsys connectivity >"$OUT/connectivity-startup.txt"
+  if grep -Eq '^[[:space:]]*Active default network:[[:space:]]*none[[:space:]]*$' "$OUT/connectivity-startup.txt"; then
+    offline=true
+    break
+  fi
+  sleep 1
+done
+if [[ "$offline" != true ]]; then
+  phase 'guest isolation failed: active default network remains or state unknown'
+  exit 1
+fi
+{
+  echo 'Requested guest RAM: 4096 MiB'
+  free -m
+  adb shell cat /proc/meminfo
+  adb shell settings get global wifi_on
+  adb shell settings get global mobile_data
+} >"$OUT/android-memory-startup.txt"
+phase 'guest default network absent; ADB transport remains usable'
 for i in $(seq 1 30); do
   curl --max-time 3 -fsS http://127.0.0.1:4173/ >/dev/null && break
   sleep 1
@@ -148,6 +179,15 @@ adb shell am force-stop com.android.chrome
 # Only the disposable emulator gets Chrome flags, not the deployed application.
 adb shell "printf '%s\n' 'chrome --no-first-run --disable-fre --use-fake-ui-for-media-stream' > /data/local/tmp/chrome-command-line"
 adb reverse tcp:4173 tcp:4173
+# ADB reverse is independent of guest Wi-Fi/mobile-data state; prove local
+# traffic still reaches the actual fixture, without contacting any outside URL.
+# https://developer.android.com/develop/ui/views/layout/webapps/access-local-server
+adb reverse --list >"$OUT/adb-reverse.txt"
+grep -F 'tcp:4173 tcp:4173' "$OUT/adb-reverse.txt"
+adb shell "printf 'GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n' | toybox nc -w 5 127.0.0.1 4173" >"$OUT/local-reverse-probe.txt"
+grep -Eq '^HTTP/1\.[01] 200[[:space:]]' "$OUT/local-reverse-probe.txt"
+grep -F 'お薬手帳' "$OUT/local-reverse-probe.txt"
+phase 'local preview HTTP verified through adb reverse (offline guest)'
 adb forward tcp:9222 localabstract:chrome_devtools_remote
 adb shell am start -W -a android.intent.action.VIEW -d 'http://127.0.0.1:4173/' -p com.android.chrome
 adb shell mkdir -p /sdcard/Download/sites-qr-tests
@@ -182,5 +222,10 @@ if [[ "$test_status" != 0 ]]; then
   timeout --kill-after=5s 15s adb logcat -d -v threadtime -s ActivityManager ActivityTaskManager lmkd chromium AndroidRuntime DEBUG >"$OUT/chrome-failure-logcat.txt" 2>&1 || true
   timeout --kill-after=5s 10s adb shell dumpsys meminfo com.android.chrome >"$OUT/chrome-failure-meminfo.txt" 2>&1 || true
   timeout --kill-after=5s 10s adb shell pidof com.android.chrome >"$OUT/chrome-failure-pids.txt" 2>&1 || true
+  timeout --kill-after=5s 15s adb shell dumpsys activity exit-info com.android.chrome >"$OUT/chrome-failure-exit-info.txt" 2>&1 || true
+  timeout --kill-after=5s 15s adb logcat -b events -d -v threadtime -s am_proc_died am_kill am_crash am_low_memory am_anr >"$OUT/chrome-failure-events.txt" 2>&1 || true
+  timeout --kill-after=5s 15s adb logcat -b crash -d -v threadtime >"$OUT/chrome-failure-crash.txt" 2>&1 || true
+  timeout --kill-after=5s 10s adb shell cat /proc/meminfo >"$OUT/android-memory-failure.txt" 2>&1 || true
+  timeout --kill-after=5s 10s adb shell dumpsys connectivity >"$OUT/connectivity-failure.txt" 2>&1 || true
   exit "$test_status"
 fi

@@ -115,6 +115,7 @@ const tab = await target();
 const targetId = tab.split('/').at(-1);
 const sessionMarker = 'sites-android-qa-' + Date.now();
 let targetCrashed = false;
+let originalChromePid = '';
 ws = new WebSocket(tab);
 let serial = 0;
 const pending = new Map();
@@ -358,6 +359,22 @@ async function probeDirectFile() {
         JSON.stringify({ ...result, expectedHashMatches: result.sha256 === expected }, null, 2)
     );
 }
+function chromePid() {
+    try {
+        return adb('shell', 'pidof', 'com.android.chrome').trim();
+    } catch {
+        return '';
+    }
+}
+function assertOriginalChromeProcess() {
+    const actual = chromePid();
+    assert.ok(actual, 'Original Android Chrome main process no longer available');
+    assert.equal(
+        actual,
+        originalChromePid,
+        'Android Chrome process changed; no session recovery attempted'
+    );
+}
 async function pickerDiagnostics(name) {
     const result = { name, expectedTarget: targetId, targetCrashed };
     try {
@@ -373,11 +390,7 @@ async function pickerDiagnostics(name) {
     } catch (error) {
         result.targetsError = error.message;
     }
-    try {
-        result.chromePids = adb('shell', 'pidof', 'com.android.chrome').trim();
-    } catch {
-        result.chromePids = 'unavailable';
-    }
+    result.chromePids = chromePid() || 'unavailable';
     try {
         result.sessionMatches = await evaluate(
             'window.qaSessionMarker===' + JSON.stringify(sessionMarker),
@@ -394,6 +407,7 @@ async function file(name) {
     const before = await pickerDiagnostics(name);
     assert.equal(before.sessionMatches, true, 'Android browser document must remain unchanged');
     assert.equal(before.targetCrashed, false);
+    assertOriginalChromeProcess();
     await evaluate(
         `(()=>{window.qaSelected=null;window.qaSelectionObserved=false;document.querySelector('#status').textContent='QA native image selection pending';const input=document.querySelector(${JSON.stringify(imageSelector)});if(!input)throw Error('Image input missing');input.addEventListener('change',async event=>{const f=event.target.files[0];if(!f)return;window.qaSelectionObserved=true;const result={name:f.name,size:f.size,inputHadValue:!!input.value};const digest=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');try{const firstRead=f.arrayBuffer();result.sha256=await digest(await firstRead);}catch(e){result.readError=e.name;}result.inputClearedBeforeSecondRead=input.value==='';try{result.sha256AfterReset=await digest(await f.arrayBuffer());}catch(e){result.afterResetReadError=e.name;}try{const bitmap=await createImageBitmap(f);result.bitmap=[bitmap.width,bitmap.height];bitmap.close();}catch(e){result.bitmapError=e.name;}window.qaSelected=result;},{capture:true,once:true});return true;})()`
     );
@@ -417,6 +431,7 @@ async function file(name) {
     try {
         await until(
             async () => {
+                assertOriginalChromeProcess();
                 // Inspect native controls before calling CDP: Android Chrome can be
                 // backgrounded while DocumentsUI is in the foreground.
                 let tree;
@@ -795,6 +810,9 @@ try {
     await cdp('Page.enable');
     await cdp('Runtime.enable');
     await cdp('Inspector.enable');
+    originalChromePid = chromePid();
+    assert.ok(/^\d+$/.test(originalChromePid), 'Expected one Android Chrome main process');
+    console.log('Android Chrome initial main process: ' + originalChromePid);
     await dismissChromeNotice();
     await text('#nav', 'お薬手帳');
     await evaluate('window.qaSessionMarker=' + JSON.stringify(sessionMarker));
@@ -990,6 +1008,7 @@ try {
     adb('shell', 'settings', 'put', 'system', 'user_rotation', '0');
     await until(() => evaluate('innerWidth<innerHeight'), 'portrait rotation');
     await noOverflow();
+    assertOriginalChromeProcess();
     console.log('PASS Android native viewport portrait/landscape, no horizontal overflow');
     console.log(
         'NOT TESTED: physical phone optical camera, actual OS/browser camera permission dialog, production auth/storage; iOS Safari.'
