@@ -590,7 +590,9 @@ async function assertUnifiedDesign(page, { dialog = false, mobile = false } = {}
                         const rr=rect(refresh);
                         check(near(rr.right,ar.right), 'refresh not right aligned');
                         check(refresh===action.lastElementChild, 'refresh must follow primary action');
-                        refreshGeometry={x: Math.round(rr.left-a.left),y:Math.round(rr.top-a.top),width:Math.round(rr.width),height:Math.round(rr.height),
+                        refreshGeometry={x:Math.round(rr.left-a.left),y:Math.round(rr.top-a.top),
+                            relativeY:Math.round(rr.top-b.bottom),width:Math.round(rr.width),height:Math.round(rr.height),
+                            headingWrapped:b.height>px(s.lineHeight)+1,
                             wrapped:Math.abs(rr.top-ar.top)>1||rr.height>controlHeight+1};
                     }
                 }
@@ -628,7 +630,14 @@ async function exerciseUnifiedPages(page, preview, mobile) {
         else expect(actual.header,`${name} heading geometry`).toEqual(header);
         if(actual.refresh && !actual.refresh.wrapped) {
             if(!refresh) refresh=actual.refresh;
-            else expect(actual.refresh,`${name} refresh coordinates/dimensions`).toEqual(refresh);
+            else {
+                // A wrapped H2 legitimately moves the toolbar down by its extra line(s).
+                // Still require the same dimensions, x-coordinate and title-to-control gap.
+                const {y,headingWrapped,...relative}=actual.refresh;
+                const {y:expectedY,headingWrapped:expectedWrapped,...expected}=refresh;
+                expect(relative,`${name} refresh coordinates/dimensions relative to heading`).toEqual(expected);
+                if(!headingWrapped&&!expectedWrapped) expect(y,`${name} refresh absolute Y for single-line headings`).toBe(expectedY);
+            }
         }
         cards+=actual.cards; groups+=actual.groups;
     };

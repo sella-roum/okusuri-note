@@ -55,3 +55,17 @@ test('six screens use common page header and actions are not given local inline 
     assert.doesNotMatch(html,/\sstyle=/,'inline shell styling must not override shared controls');
     assert.match(html,/<div class="dialog-footer">\s*<div id="dialogStatus"[^>]*><\/div>\s*<div class="actions(?:\s[^"\n]*)?">\s*<button[^>]*id="cancel"[^>]*>[^<]*<\/button>\s*<button[^>]*id="save"[^>]*>/);
 });
+
+test('dialog form fits inside the shell border without clipping footer', () => {
+    const shell = rule('dialog');
+    prop(shell, '--dialog-border-width', '1px');
+    prop(shell, 'border', 'var(--dialog-border-width) solid var(--line)');
+    const forms = [...css.matchAll(/(?:^|\n)\s*#dialogForm\s*\{([^{}]*)\}/gm)];
+    assert.equal(forms.length, 2);
+    // The short-landscape media rule deliberately allows whole-dialog scrolling.
+    const defaultForm = css.match(/(?:^|\n)#dialogForm\s*\{([^{}]*)\}/m)?.[1];
+    assert.ok(defaultForm);
+    prop(defaultForm, 'max-height', 'calc(85vh - 2 * var(--dialog-border-width))');
+    prop(defaultForm, 'max-height', 'calc(85dvh - 2 * var(--dialog-border-width))');
+    prop(forms[1][1], 'max-height', 'none');
+});

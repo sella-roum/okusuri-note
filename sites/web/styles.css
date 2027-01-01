@@ -519,11 +519,12 @@ summary {
     scroll-margin-block: 8px;
 }
 dialog {
+    --dialog-border-width: 1px;
     width: min(calc(100% - 24px), 650px);
     max-height: 85vh;
     max-height: 85dvh;
     overflow: hidden;
-    border: 1px solid var(--line);
+    border: var(--dialog-border-width) solid var(--line);
     border-radius: var(--radius);
     background: var(--card);
     color: var(--ink);
@@ -537,8 +538,10 @@ dialog::backdrop {
     display: flex;
     flex-direction: column;
     min-height: 0;
-    max-height: 85vh;
-    max-height: 85dvh;
+    /* The shell's max-height is border-box. The flex form fits inside its
+       content box so its footer never extends under the two outer borders. */
+    max-height: calc(85vh - 2 * var(--dialog-border-width));
+    max-height: calc(85dvh - 2 * var(--dialog-border-width));
 }
 #dialogTitle {
     flex: none;
