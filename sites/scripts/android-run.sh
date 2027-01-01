@@ -3,6 +3,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 OUT="$PWD/test-results/android"
 mkdir -p "$OUT"
+# Refuse local execution: this harness owns its GitHub runner's ADB daemon.
+[[ "${GITHUB_ACTIONS:-}" == true ]] || { echo 'Android emulator harness requires a disposable GitHub Actions runner.' >&2; exit 1; }
 # Fresh test-only fixture DB. Never call the deployed Sites or existing GAS.
 if [[ -e .preview-data/dummy.sqlite ]]; then
   echo 'Refusing to overwrite an existing preview fixture DB.' >&2
@@ -11,18 +13,75 @@ fi
 node scripts/dev.mjs --port 4173 >"$OUT/preview.log" 2>&1 &
 preview_pid=$!
 emu_pid=''
+adb_home=''
 cleanup() {
-  timeout 10 adb forward --remove tcp:9222 >/dev/null 2>&1 || true
-  timeout 10 adb reverse --remove tcp:4173 >/dev/null 2>&1 || true
-  timeout 10 adb emu kill >/dev/null 2>&1 || true
-  if [[ -n "$emu_pid" ]]; then kill "$emu_pid" 2>/dev/null || true; fi
+  if [[ -n "$emu_pid" ]]; then
+    timeout 10 adb forward --remove tcp:9222 >/dev/null 2>&1 || true
+    timeout 10 adb reverse --remove tcp:4173 >/dev/null 2>&1 || true
+    timeout 10 adb emu kill >/dev/null 2>&1 || true
+    kill "$emu_pid" 2>/dev/null || true
+    wait "$emu_pid" 2>/dev/null || true
+  fi
+  if [[ -n "$adb_home" ]]; then
+    # Only the disposable CI daemon has loaded this private key.
+    timeout 10 adb kill-server >/dev/null 2>&1 || true
+    rm -rf -- "$adb_home"
+  fi
+  # Avoid putting even the ephemeral public key in retained diagnostics.
+  if [[ -f "$OUT/emulator.log" ]]; then
+    sed -i -E 's/(Sending adb public key).*/\1 [redacted]/;s/(androidboot\.qemu\.adb\.pubkey=).*/\1[redacted]/' "$OUT/emulator.log"
+  fi
   kill "$preview_pid" 2>/dev/null || true
 }
 trap cleanup EXIT
-"${ANDROID_HOME:?}/emulator/emulator" -avd sites-ci -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data -gpu swiftshader_indirect -camera-back emulated -camera-front emulated >"$OUT/emulator.log" 2>&1 &
+# The Android CI runner is disposable. Prepare the same host RSA key before
+# starting the ADB daemon and emulator; otherwise emulator boot can inject a
+# key different from the one an auto-started ADB server uses.
+# https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/client/auth.cpp
+export ANDROID_SERIAL=emulator-5554
+adb_home="$(mktemp -d "${RUNNER_TEMP:?}/sites-ci-adb.XXXXXX")"
+chmod 700 "$adb_home"
+# AOSP adb host resolves its default key as $HOME/.android/adbkey,
+# whereas emulator resolves its key via the Android user/emulator home.
+# https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/adb_utils.cpp
+export HOME="$adb_home"
+export ANDROID_USER_HOME="$HOME/.android"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+mkdir -m 700 "$ANDROID_USER_HOME"
+# ANDROID_AVD_HOME remains the explicit workflow-created AVD directory.
+(umask 077; adb keygen "$ANDROID_USER_HOME/adbkey" >/dev/null)
+test -s "$ANDROID_USER_HOME/adbkey"
+test -s "$ANDROID_USER_HOME/adbkey.pub"
+chmod 600 "$ANDROID_USER_HOME/adbkey" "$ANDROID_USER_HOME/adbkey.pub"
+# Verify the public half actually belongs to the private half without logging it.
+derived_public="$(adb pubkey "$ANDROID_USER_HOME/adbkey" | awk '{print $1}')"
+stored_public="$(awk '{print $1}' "$ANDROID_USER_HOME/adbkey.pub")"
+test -n "$derived_public"
+test "$derived_public" = "$stored_public"
+unset derived_public stored_public
+export ADB_VENDOR_KEYS="$ANDROID_USER_HOME/adbkey"
+# Restart the disposable CI server to ensure the new environment/key is loaded.
+adb kill-server >/dev/null 2>&1 || true
+adb start-server
+echo 'ADB server started before emulator; keypair present (not logged).' | tee "$OUT/adb-startup.log"
+adb devices -l >>"$OUT/adb-startup.log"
+"${ANDROID_HOME:?}/emulator/emulator" -avd sites-ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -wipe-data -gpu swiftshader_indirect -camera-back emulated -camera-front emulated >"$OUT/emulator.log" 2>&1 &
 emu_pid=$!
-timeout 300 adb wait-for-device
-timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
+# Distinguish transport/authentication from Android boot. Keep a bounded wait
+# and report unauthorized/offline explicitly rather than a silent exit 124.
+echo 'Waiting for authorized Android emulator transport.' | tee -a "$OUT/adb-startup.log"
+if ! timeout 300 bash -c 'until [[ "$(adb get-state 2>/dev/null)" == device ]]; do adb devices -l; sleep 3; done' >>"$OUT/adb-startup.log" 2>&1; then
+  adb devices -l | tee -a "$OUT/adb-startup.log"
+  echo 'Android ADB transport did not reach authorized device state.' >&2
+  exit 1
+fi
+echo 'ADB transport authorized; waiting for Android sys.boot_completed.' | tee -a "$OUT/adb-startup.log"
+if ! timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'; then
+  adb devices -l | tee -a "$OUT/adb-startup.log"
+  echo 'Android guest boot did not complete.' >&2
+  exit 1
+fi
+echo 'Android guest boot completed.' | tee -a "$OUT/adb-startup.log"
 for i in $(seq 1 30); do
   curl -fsS http://127.0.0.1:4173/ >/dev/null && break
   sleep 1
