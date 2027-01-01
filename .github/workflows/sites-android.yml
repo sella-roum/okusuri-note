@@ -1,0 +1,61 @@
+name: Sites Android emulator
+on:
+  push:
+    branches: [main, feat/sites-port-ci]
+    paths:
+      [
+        'sites/**',
+        'tests/fixtures/qr/**',
+        'package.json',
+        'package-lock.json',
+        '.github/workflows/sites-android.yml',
+        '.node-version'
+      ]
+  pull_request:
+    paths:
+      [
+        'sites/**',
+        'tests/fixtures/qr/**',
+        'package.json',
+        'package-lock.json',
+        '.github/workflows/sites-android.yml',
+        '.node-version'
+      ]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sites-android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  android:
+    name: Android 15 Chrome / emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - run: node scripts/check-runtime.js
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build dummy Sites fixture
+        run: npm --prefix sites run build
+      - name: Install Android emulator SDK
+        shell: bash
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          sdkmanager 'platform-tools' 'emulator' 'system-images;android-35;google_apis_playstore;x86_64'
+          printf 'no\n' | avdmanager create avd --force --name sites-ci --package 'system-images;android-35;google_apis_playstore;x86_64' --device pixel_6
+      - name: Verify Android Chrome UI and QR
+        run: bash sites/scripts/android-run.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
+        with:
+          name: sites-android-dummy-results
+          path: sites/test-results/android/
+          if-no-files-found: error
+          retention-days: 7
