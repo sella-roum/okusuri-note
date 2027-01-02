@@ -1044,14 +1044,104 @@ try {
     console.log(
         'PASS simulated camera: deny, continuous independent QR and duplicate, reversed SA and duplicate, explicit stop retention/release, pending-request cancel/release'
     );
-    adb('shell', 'settings', 'put', 'system', 'user_rotation', '1');
-    await until(() => evaluate('innerWidth>innerHeight'), 'landscape rotation');
-    await noOverflow();
-    await shot('landscape');
-    adb('shell', 'settings', 'put', 'system', 'user_rotation', '0');
-    await until(() => evaluate('innerWidth<innerHeight'), 'portrait rotation');
-    await noOverflow();
-    assertOriginalChromeProcess();
+    // Disposable emulator only: request rotation through WindowManager and
+    // require both the native display and real Chrome viewport to rotate.
+    // No CDP device emulation; keep exact native no-overflow assertions.
+    const windowCmd = (...args) => adb('shell', 'cmd', 'window', ...args).trim();
+    const priorUser = windowCmd('user-rotation');
+    const priorFixed = windowCmd('fixed-to-user-rotation');
+    assert.match(priorUser, /^(?:free|lock [0-3])$/);
+    assert.match(priorFixed, /^(?:default|enabled|disabled|enabled_if_no_auto_rotation)$/);
+    const display = () => {
+        const raw = adb('shell', 'dumpsys', 'window', 'displays');
+        const section = raw
+            .split(/(?=^\s*Display: mDisplayId=\d+\b)/m)
+            .find((part) => /^\s*Display: mDisplayId=0\b/.test(part));
+        const match = section?.match(/^\s*mRotation=(\d+)\b/m);
+        return { raw, rotation: match ? Number(match[1]) : null };
+    };
+    const dimensions = () =>
+        evaluate(
+            '({width:innerWidth,height:innerHeight,screenWidth:screen.width,screenHeight:screen.height,angle:screen.orientation?.angle,type:screen.orientation?.type,visibility:document.visibilityState})'
+        );
+    async function rotationEvidence(name) {
+        const native = display();
+        await writeFile(new URL(`rotation-${name}.txt`, output), native.raw);
+        const browser = await dimensions();
+        const diagnostic = {
+            rotation: native.rotation,
+            user: windowCmd('user-rotation'),
+            fixed: windowCmd('fixed-to-user-rotation'),
+            browser
+        };
+        await writeFile(
+            new URL(`rotation-${name}.json`, output),
+            JSON.stringify(diagnostic, null, 2)
+        );
+        console.log('Rotation evidence', name, JSON.stringify(diagnostic));
+        return { native, browser };
+    }
+    async function rotateAndCheck(rotation, name) {
+        windowCmd('user-rotation', 'lock', String(rotation));
+        await until(async () => {
+            const actual = display().rotation;
+            if (actual !== rotation) {
+                await delay(700);
+                return false;
+            }
+            const v = await dimensions();
+            return (
+                v.visibility === 'visible' &&
+                (rotation === 1 ? v.width > v.height : v.width < v.height)
+            );
+        }, name + ' actual display and Chrome viewport');
+        const { native, browser } = await rotationEvidence(name);
+        assert.equal(native.rotation, rotation);
+        assert.ok(rotation === 1 ? browser.width > browser.height : browser.width < browser.height);
+        await noOverflow();
+        await shot(name);
+    }
+    let rotationFailed = false;
+    try {
+        await writeFile(new URL('window-command-help.txt', output), windowCmd('help'));
+        await rotationEvidence('before');
+        windowCmd('fixed-to-user-rotation', 'enabled');
+        assert.equal(windowCmd('fixed-to-user-rotation'), 'enabled');
+        await rotateAndCheck(0, 'initial-portrait');
+        await rotateAndCheck(1, 'landscape');
+        await rotateAndCheck(0, 'portrait');
+        assertOriginalChromeProcess();
+    } catch (error) {
+        rotationFailed = true;
+        try {
+            await rotationEvidence('failure');
+        } catch (diagError) {
+            console.error('Rotation diagnostic failed', diagError.message);
+        }
+        try {
+            await shot('rotation-failure');
+        } catch {}
+        throw error;
+    } finally {
+        const errors = [];
+        try {
+            windowCmd('user-rotation', ...priorUser.split(' '));
+        } catch (error) {
+            errors.push(error);
+        }
+        try {
+            windowCmd('fixed-to-user-rotation', priorFixed);
+        } catch (error) {
+            errors.push(error);
+        }
+        if (errors.length) {
+            console.error(
+                'Rotation restore failed',
+                errors.map((error) => error.message)
+            );
+            if (!rotationFailed) throw new AggregateError(errors, 'Rotation restore failed');
+        }
+    }
     console.log('PASS Android native viewport portrait/landscape, no horizontal overflow');
     console.log(
         'NOT TESTED: physical phone optical camera, actual OS/browser camera permission dialog, production auth/storage; iOS Safari.'
