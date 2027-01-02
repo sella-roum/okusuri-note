@@ -1103,7 +1103,18 @@ try {
     }
     let rotationFailed = false;
     try {
-        await writeFile(new URL('window-command-help.txt', output), windowCmd('help'));
+        let commandHelp;
+        try {
+            commandHelp = windowCmd('help');
+        } catch (error) {
+            // Android 15 prints the command reference but exits 255 for help.
+            // Reject absent/malformed command help; do not fail on that documented output.
+            if (error.status !== 255 || typeof error.stdout !== 'string') throw error;
+            commandHelp = error.stdout;
+        }
+        assert.match(commandHelp, /user-rotation/);
+        assert.match(commandHelp, /fixed-to-user-rotation/);
+        await writeFile(new URL('window-command-help.txt', output), commandHelp);
         await rotationEvidence('before');
         windowCmd('fixed-to-user-rotation', 'enabled');
         assert.equal(windowCmd('fixed-to-user-rotation'), 'enabled');
