@@ -69,3 +69,10 @@ test('dialog form fits inside the shell border without clipping footer', () => {
     prop(defaultForm, 'max-height', 'calc(85dvh - 2 * var(--dialog-border-width))');
     prop(forms[1][1], 'max-height', 'none');
 });
+
+test('ordinary pages omit manual refresh; error recovery is initially hidden',()=>{
+    assert.doesNotMatch(client,/refreshButton\s*\(|['"]refreshData['"]/);
+    assert.doesNotMatch(html,/id="initialReload"/);
+    assert.match(html,/<[^>]*id="refreshWarning"[^>]*\bhidden\b[^>]*>/);
+    assert.match(html,/<button[^>]*id="retryRefresh"[^>]*>再読み込み<\/button>/);
+});

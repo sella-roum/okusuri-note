@@ -164,6 +164,7 @@ function acceptData(next) {
     requireAccess();
     data = next;
     lastFetched = nowLocal().replace('T', ' ');
+    setRefreshFailure(false);
 }
 let bookCache = null,
     historyOffset = 0,
@@ -296,30 +297,17 @@ function setStatusNode(node, message, error = false) {
     // Identical notifications (including polling results) need not be re-announced.
     if (node.textContent !== message) node.textContent = message;
 }
+function setRefreshFailure(failed) {
+    const region = $('refreshWarning');
+    const message = $('refreshWarningText');
+    if (!region || !message || accessDenied) return;
+    region.hidden = !failed;
+    setStatusNode(message, failed ? '最新データを取得できませんでした。再読み込みしてください。' : '', failed);
+}
 function status(s, error = false) {
     if (accessDenied) return;
     const n = $('dialog').open ? $('dialogStatus') : $('status');
     setStatusNode(n, s, error);
-}
-function refreshButton(label, secondary = true) {
-    const control = button(
-        label,
-        async () => {
-            const restoreFocus = document.activeElement === control;
-            const currentPage = page;
-            await run(async () => {
-                acceptData(await api('getData'));
-                bookCache = null;
-                render();
-                status('更新しました');
-            });
-            if (restoreFocus && page === currentPage && document.activeElement === document.body)
-                $('refreshData')?.focus({ preventScroll: true });
-        },
-        secondary
-    );
-    control.id = 'refreshData';
-    return control;
 }
 function nowLocal() {
     const d = new Date(Date.now() + 9 * 3600000);
@@ -955,7 +943,7 @@ function todayPage(p) {
     const recorded = (x) => records.get(x.key + '|' + x.time);
     const pending = slots.filter((x) => !recorded(x)),
         done = slots.length - pending.length;
-    p.append(pageHeader('服薬予定', [refreshButton('更新')], day));
+    p.append(pageHeader('服薬予定', [], day));
     if (!data.lots.length) {
         p.append(
             add(
@@ -2075,7 +2063,7 @@ function manual() {
 }
 const expandedStock = new Map();
 function stockPage(p) {
-    p.append(pageHeader('在庫管理', [button('薬剤を手動登録', manual), refreshButton('更新')]));
+    p.append(pageHeader('在庫管理', [button('薬剤を手動登録', manual)]));
     const search = field(p, '薬剤名・薬局で検索', searchStock, 'search', false);
     const empty = el('input');
     empty.type = 'checkbox';
@@ -2234,8 +2222,7 @@ function stockPage(p) {
 }
 function bookPage(p) {
     p.append(pageHeader('お薬手帳', [
-        button('QR / CSV 取り込み', () => navigate('取り込み')),
-        refreshButton('更新')]));
+        button('QR / CSV 取り込み', () => navigate('取り込み'))]));
     const q = field(p, '薬剤名・医療機関・薬局・日付', searchBook, 'search', false),
         list = el('div');
     p.append(list);
@@ -2377,7 +2364,7 @@ function bookPage(p) {
     }
 }
 function historyPage(p) {
-    p.append(pageHeader('服薬履歴・在庫履歴', [refreshButton('更新')]));
+    p.append(pageHeader('服薬履歴・在庫履歴'));
     const d = field(p, '日付で絞り込み（空欄は全件）', historyDay, 'date', false),
         list = el('div');
     p.append(list);
@@ -2600,9 +2587,8 @@ function settingsPage(p) {
         add(card(), el('h3', '外観'), labeledControl('テーマ', theme)),
         add(
             card(),
-            el('h3', 'データ更新'),
-            muted('QR読み取り対応：' + qrModeLabel()),
-            actionGroup(refreshButton('再読み込み', false))
+            el('h3', 'QR読み取り'),
+            muted('QR読み取り対応：' + qrModeLabel())
         ),
         add(
             card(),
@@ -2654,52 +2640,54 @@ let refreshInFlight = false,
 function editingControl() {
     return Boolean(document.activeElement?.matches?.('input, textarea, select, [contenteditable="true"]'));
 }
-async function refresh() {
+async function refresh(manual = false) {
+    const forced = manual === true;
     if (
         accessDenied ||
         !ready ||
         busy ||
         refreshInFlight ||
+        liveCamera ||
         $('dialog').open ||
         document.hidden ||
-        Date.now() - lastRefresh < 1500
+        (!forced && Date.now() - lastRefresh < 1500)
     )
         return;
     refreshInFlight = true;
     lastRefresh = Date.now();
     const snapshot = data;
+    const retry = $('retryRefresh');
+    const wasFocused = document.activeElement === retry;
+    const sameView = () =>
+        !accessDenied && !busy && !liveCamera && !$('dialog').open && !document.hidden && data === snapshot;
+    retry?.setAttribute('aria-disabled', 'true');
     try {
-        const next = await api('getData');
-        // A manual refresh or mutation can accept newer data with the same
-        // revision. Check snapshot identity as well as revision, and do not
-        // replace a view while its visible form is being edited.
-        if (
-            !busy &&
-            !$('dialog').open &&
-            !document.hidden &&
-            !editingControl() &&
-            data === snapshot &&
-            next.revision >= snapshot.revision
-        ) {
+        let next;
+        try {
+            next = await api('getData');
+        } catch (_) {
+            if (sameView()) setRefreshFailure(true);
+            return;
+        }
+        if (sameView() && !editingControl() && next.revision >= snapshot.revision) {
             const changed = next.revision !== snapshot.revision || next.today !== data.today;
             acceptData(next);
-            if (changed) {
+            if (changed || forced) {
                 bookCache = null;
-                // Both views hold unsubmitted local inputs (QR and backup file).
+                // Keep unsubmitted local QR and backup file inputs intact.
                 if (page !== '取り込み' && page !== '設定') render();
-            } else if ($('lastFetched'))
+            }
+            if ($('lastFetched'))
                 $('lastFetched').textContent = '最終取得：' + lastFetched + '（日本時間）';
+            if (wasFocused && (document.activeElement === retry || document.activeElement === document.body))
+                focusPageHeading();
         }
-    } catch (_) {
-        if (!accessDenied && !busy && !$('dialog').open && ['今日', '在庫', 'お薬手帳', '服薬履歴'].includes(page))
-            status(
-                '自動更新できませんでした。表示が最新でない可能性があります。更新ボタンから再試行してください。',
-                true
-            );
     } finally {
         refreshInFlight = false;
+        retry?.removeAttribute('aria-disabled');
     }
 }
+$('retryRefresh')?.addEventListener('click', () => refresh(true));
 window.addEventListener('focus', refresh);
 document.addEventListener('visibilitychange', () => {
     if (document.hidden) stopLiveCamera('カメラを停止しました。読み取った候補は保持しています。', false, true);
@@ -2709,8 +2697,8 @@ window.addEventListener('pagehide', () => stopLiveCamera('', false, true));
 setInterval(() => {
     if (data.today && nowLocal().slice(0, 10) !== data.today) refresh();
 }, 60000);
-function initialize() {
-    return run(async () => {
+async function initialize() {
+    await run(async () => {
         status('読み込み中…');
         try {
             acceptData(await api('getData'));
@@ -2728,6 +2716,7 @@ function initialize() {
         status('');
         await recover();
     });
+    if (!ready && !accessDenied && !document.hidden && document.activeElement === document.body)
+        $('initialReload')?.focus({ preventScroll: true });
 }
-$('initialReload')?.addEventListener('click', initialize);
 initialize();

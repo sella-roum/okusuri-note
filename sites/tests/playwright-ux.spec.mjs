@@ -219,6 +219,31 @@ test('initial load 503 stays non-ready; retry succeeds and failure is visibly co
     await expect(status(page)).not.toContainText('通信エラー');
 });
 
+test('automatic read failure exposes retry only while unavailable and preserves existing data', async ({ page,preview }) => {
+    await seed(page,preview); await open(page,preview); await nav(page,'在庫').click();
+    const existing=page.getByRole('heading',{name:'架空錠A 5mg',exact:true});
+    const retry=page.locator('#retryRefresh'), warning=page.locator('#refreshWarning');
+    await expect(existing).toBeVisible(); await expect(warning).toBeHidden();
+    let failures=2;
+    await page.route('**/api/rpc',async route=>{
+        if(rpcMethod(route.request())==='getData'&&failures>0){
+            failures--; await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({ok:false,error:'通信エラー'})});
+        } else await route.continue();
+    });
+    await page.waitForTimeout(1600);
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await expect(warning).toBeVisible(); await expect(retry).toBeEnabled(); await expect(existing).toBeVisible();
+    const failed=page.waitForResponse(r=>rpcMethod(r.request())==='getData'&&r.status()===503);
+    await retry.click(); await failed;
+    await expect(retry).toBeEnabled(); await expect(warning).toBeVisible(); await expect(existing).toBeVisible();
+    expect(failures).toBe(0);
+    const state=await api(page,preview,'getData');
+    await mutate(page,preview,'manual',{name:'再読み込み検証薬',unit:'錠',qty:'1',date:state.today,basisAt:iso(60000),usage:'検証',pharmacy:'検証'});
+    await retry.click();
+    await expect(page.getByRole('heading',{name:'再読み込み検証薬',exact:true})).toBeVisible();
+    await expect(warning).toBeHidden(); await expect(button(page,'再読み込み')).toHaveCount(0);
+});
+
 test('dialog closes via keyboard without commit; successful keyboard save returns to meaningful focus', async ({ page, preview }) => {
     await open(page,preview);
     await nav(page,'在庫').click();
@@ -570,7 +595,7 @@ async function assertUnifiedDesign(page, { dialog = false, mobile = false } = {}
                     `${justify} action alignment: ${info(group)}`);
             }
         }
-        let header, refreshGeometry;
+        let header;
         if (!dialog) {
             const heads = area.querySelectorAll(':scope > .page-header');
             check(heads.length===1, `expected one page header, got ${heads.length}`);
@@ -585,16 +610,7 @@ async function assertUnifiedDesign(page, { dialog = false, mobile = false } = {}
                     const ar=rect(action);
                     const prev=rect(action.previousElementSibling);
                     check(near(ar.top-prev.bottom,8)&&near(ar.left,hr.left)&&near(ar.right,hr.right), 'page toolbar spacing/alignment');
-                    const refresh=action.querySelector('#refreshData');
-                    if (refresh) {
-                        const rr=rect(refresh);
-                        check(near(rr.right,ar.right), 'refresh not right aligned');
-                        check(refresh===action.lastElementChild, 'refresh must follow primary action');
-                        refreshGeometry={x:Math.round(rr.left-a.left),y:Math.round(rr.top-a.top),
-                            relativeY:Math.round(rr.top-b.bottom),width:Math.round(rr.width),height:Math.round(rr.height),
-                            headingWrapped:b.height>px(s.lineHeight)+1,
-                            wrapped:Math.abs(rr.top-ar.top)>1||rr.height>controlHeight+1};
-                    }
+
                 }
                 header={x:Math.round(b.left-a.left),y:Math.round(b.top-a.top),font:s.fontSize,line:s.lineHeight,weight:s.fontWeight};
             } else check(false,'page heading missing');
@@ -613,14 +629,14 @@ async function assertUnifiedDesign(page, { dialog = false, mobile = false } = {}
                 footer={left:Math.round(f.left-a.left),right:Math.round(a.right-f.right),padding:css(foot).paddingInlineStart,closeHeight:Math.round(c.height),saveHeight:Math.round(s.height)};
             }
         }
-        return { violations, header, footer, refresh:refreshGeometry, cards, groups, controls:controls.length };
+        return { violations, header, footer, cards, groups, controls:controls.length };
     },{dialog,mobile});
     expect(result.violations,JSON.stringify(result,null,2)).toEqual([]);
     return result;
 }
 
 async function exerciseUnifiedPages(page, preview, mobile) {
-    let header, refresh;
+    let header;
     let cards=0,groups=0;
     const visit=async(name, ready) => {
         await nav(page,name).click();
@@ -628,17 +644,10 @@ async function exerciseUnifiedPages(page, preview, mobile) {
         const actual=await assertUnifiedDesign(page,{mobile});
         if (!header) header=actual.header;
         else expect(actual.header,`${name} heading geometry`).toEqual(header);
-        if(actual.refresh && !actual.refresh.wrapped) {
-            if(!refresh) refresh=actual.refresh;
-            else {
-                // A wrapped H2 legitimately moves the toolbar down by its extra line(s).
-                // Still require the same dimensions, x-coordinate and title-to-control gap.
-                const {y,headingWrapped,...relative}=actual.refresh;
-                const {y:expectedY,headingWrapped:expectedWrapped,...expected}=refresh;
-                expect(relative,`${name} refresh coordinates/dimensions relative to heading`).toEqual(expected);
-                if(!headingWrapped&&!expectedWrapped) expect(y,`${name} refresh absolute Y for single-line headings`).toBe(expectedY);
-            }
-        }
+        await expect(page.locator('#refreshData')).toHaveCount(0);
+        await expect(page.locator('#refreshWarning')).toBeHidden();
+        await expect(button(page,'更新')).toHaveCount(0);
+        await expect(button(page,'再読み込み')).toHaveCount(0);
         cards+=actual.cards; groups+=actual.groups;
     };
     await visit('今日',page.getByRole('progressbar'));
@@ -647,6 +656,8 @@ async function exerciseUnifiedPages(page, preview, mobile) {
     await visit('お薬手帳',button(page,'原本CSV出力'));
     await button(page,'QR / CSV 取り込み').click();
     await expect(page.getByRole('heading',{name:'QR / CSV 取り込み'})).toBeVisible();
+    await expect(page.locator('#refreshWarning')).toBeHidden();
+    await expect(button(page,'再読み込み')).toHaveCount(0);
     const imported=await assertUnifiedDesign(page,{mobile});
     expect(imported.header,'import heading geometry').toEqual(header);
     // A genuine new import review, entered through visible controls (not generated DOM).

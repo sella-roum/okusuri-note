@@ -65,14 +65,15 @@ function setup(fetcher = async () => {
     for (const [tag, id] of [
         ['nav','nav'], ['section','page'], ['div','status'], ['dialog','dialog'],
         ['div','dialogBody'], ['div','dialogStatus'], ['button','save'],
-        ['button','cancel'], ['button','initialReload'], ['form','dialogForm']
+        ['button','cancel'], ['div','refreshWarning'], ['div','refreshWarningText'], ['button','retryRefresh'], ['form','dialogForm']
     ]) {
         const n = make(tag,id,true);
-        if (id === 'initialReload') document.getElementById?.('page')?.append(n);
+
     }
     const lookup=(id)=>nodes.findLast(n=>n.isConnected && n.id===id) || null;
     document.getElementById = lookup;
-    lookup('page').append(lookup('initialReload'));
+    lookup('refreshWarning').hidden=true;
+    lookup('refreshWarning').append(lookup('refreshWarningText'),lookup('retryRefresh'));
     document.createElement = tag => make(tag);
     document.querySelectorAll = () => nodes.filter(n=>n.isConnected && ['BUTTON','INPUT','TEXTAREA','SELECT'].includes(n.tagName));
     document.addEventListener = (name, fn) => events.set(name,fn);
@@ -96,8 +97,8 @@ function setup(fetcher = async () => {
         todayPage = stockPage = settingsPage = (p) => {
             renderCount++;
             const h=el('h2','fixture');
-            const b=button('更新',()=>{callbackCount++;});
-            b.id='refreshData';
+            const b=button('通常操作',()=>{callbackCount++;});
+            b.id='fixtureAction';
             const d=button('選択不可',()=>{callbackCount++;});
             d.id='alreadyDisabled'; d.disabled=true;
             p.append(h,b,d);
@@ -112,7 +113,7 @@ const rpc = result => ({status:200,ok:true,json:async()=>({ok:true,result})});
 test('run announces pending before promise completion, locks re-render and blocks duplicate input', async () => {
     const h=setup(), d=deferred();
     h.ev('render()');
-    h.el('refreshData').focus();
+    h.el('fixtureAction').focus();
     h.ctx.pending=d.promise;
     const task=h.ev(`run(async () => {
         render();
@@ -122,7 +123,7 @@ test('run announces pending before promise completion, locks re-render and block
     assert.equal(h.el('status').textContent,'処理中…');
     assert.equal(h.el('page').getAttribute('aria-busy'),'true');
     assert.equal(h.body.getAttribute('aria-busy'),null);
-    assert.equal(h.el('refreshData').disabled,true);
+    assert.equal(h.el('fixtureAction').disabled,true);
     assert.equal(h.el('alreadyDisabled').disabled,true);
     await h.ev('run(async ()=>{callbackCount++;})');
     h.ev("button('遅延追加',()=>{callbackCount++;}).onclick()");
@@ -132,9 +133,9 @@ test('run announces pending before promise completion, locks re-render and block
     d.resolve(); await task;
     assert.equal(h.el('status').textContent,'更新しました');
     assert.equal(h.el('page').getAttribute('aria-busy'),'false');
-    assert.equal(h.el('refreshData').disabled,false);
+    assert.equal(h.el('fixtureAction').disabled,false);
     assert.equal(h.el('alreadyDisabled').disabled,true);
-    assert.equal(h.document.activeElement,h.el('refreshData'));
+    assert.equal(h.document.activeElement,h.el('fixtureAction'));
     assert.equal(h.body.dataset.busy,'false');
 });
 test('no-op restores important warning; failure displays error and allows retry', async () => {
@@ -212,7 +213,8 @@ test('initial failure presents stable enabled retry; next request renders curren
         if(++calls===1) throw Error('offline');
         return rpc({revision:8,today:'2027-01-02'});
     });
-    h.el('initialReload').focus();
+    h.ev('ready=false');
+    assert.equal(h.el('initialReload'),null);
     await h.ev('initialize()');
     const retry=h.el('initialReload');
     assert.ok(retry);
@@ -222,7 +224,49 @@ test('initial failure presents stable enabled retry; next request renders curren
     await retry.onclick();
     assert.equal(calls,2);
     assert.equal(h.el('status').textContent,'');
-    assert.equal(h.el('refreshData').disabled,false);
+    assert.equal(h.el('fixtureAction').disabled,false);
     assert.equal(h.ev('data.revision'),8);
     assert.equal(h.document.activeElement,h.el('page').querySelector('h2, h3'));
+});
+
+test('automatic getData failure preserves snapshot, unrelated warnings and enables retry until successful read', async()=>{
+    let calls=0;
+    const h=setup(async()=>{ if(++calls<3) throw Error('offline'); return rpc({revision:8,today:'2027-01-02'}); });
+    h.ev("render();status('保存結果未確定',true)");
+    assert.equal(h.el('refreshWarning').hidden,true);
+    await h.ev('refresh()');
+    assert.equal(h.el('refreshWarning').hidden,false);
+    assert.equal(h.ev('data.revision'),7);
+    assert.equal(h.el('status').textContent,'保存結果未確定');
+    await h.ev('refresh(true)');
+    assert.equal(h.el('refreshWarning').hidden,false);
+    assert.equal(h.ev('data.revision'),7);
+    await h.ev('refresh(true)');
+    assert.equal(calls,3);
+    assert.equal(h.el('refreshWarning').hidden,true);
+    assert.equal(h.ev('data.revision'),8);
+    assert.equal(h.el('status').textContent,'保存結果未確定');
+});
+test('late getData failure does not show retry after a newer accepted snapshot',async()=>{
+    const d=deferred(), h=setup(()=>d.promise);
+    const task=h.ev('refresh()');
+    h.ev("acceptData({...data,revision:8})");
+    d.resolve({status:503,ok:false,json:async()=>({ok:false,error:'通信エラー'})});
+    await task;
+    assert.equal(h.el('refreshWarning').hidden,true);
+    assert.equal(h.ev('data.revision'),8);
+});
+test('retry requests coalesce, retain QR/setting drafts, and clear warning on successful read',async()=>{
+    const d=deferred();let calls=0;
+    const h=setup(()=>{calls++;return d.promise;});
+    h.ev("page='取り込み';pasteDraft='example';setRefreshFailure(true)");
+    const task=h.ev('refresh(true)');
+    assert.equal(h.el('retryRefresh').getAttribute('aria-disabled'),'true');
+    await h.ev('refresh(true)');
+    assert.equal(calls,1);
+    d.resolve(rpc({revision:8,today:'2027-01-02'}));await task;
+    assert.equal(h.el('refreshWarning').hidden,true);
+    assert.equal(h.ev('pasteDraft'),'example');
+    assert.equal(h.ev('renderCount'),0);
+    assert.equal(h.el('retryRefresh').getAttribute('aria-disabled'),null);
 });
