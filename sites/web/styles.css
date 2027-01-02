@@ -296,8 +296,8 @@ nav button:focus-visible {
 }
 /* Actions: equal width/height per row on phones, start aligned on desktop.
    If labels or text enlargement need more room the row wraps naturally.
-   The page refresh slot, inline contextual actions, and pagination are
-   intentional exceptions to full-width actions. */
+   Inline contextual actions and pagination are intentional exceptions to
+   full-width actions. */
 .actions {
     display: flex;
     align-items: stretch;
@@ -309,13 +309,6 @@ nav button:focus-visible {
 .actions > button {
     flex: 1 1 var(--toolbar-item-width);
     min-width: min(100%, var(--toolbar-item-width));
-}
-/* Refresh is a predictable trailing toolbar slot even when no primary
-   action exists. On narrow or enlarged text layouts wrapping takes priority. */
-.page-actions > #refreshData {
-    flex: 0 1 calc((100% - var(--action-gap)) / 2);
-    min-width: min(100%, var(--toolbar-item-width));
-    margin-inline-start: auto;
 }
 .actions > input[type='file'] {
     flex-basis: 100%;
@@ -349,9 +342,6 @@ nav button:focus-visible {
     }
     .actions.pagination > button {
         min-width: var(--control-height);
-    }
-    .page-actions > #refreshData {
-        flex: 0 1 auto;
     }
 }
 .muted,
@@ -622,6 +612,24 @@ dialog .dialog-footer > .actions > button {
     background: var(--warn-bg);
     color: var(--warn);
     border-color: currentColor;
+}
+.refresh-warning {
+    background: var(--warn-bg);
+    color: var(--warn);
+    border: 1px solid currentColor;
+    border-radius: var(--control-radius);
+    padding: 10px 12px;
+    margin-bottom: 10px;
+}
+.refresh-warning p {
+    margin: 0;
+}
+.refresh-warning .actions {
+    margin-top: var(--action-gap);
+}
+#retryRefresh[aria-disabled="true"] {
+    opacity: .65;
+    cursor: wait;
 }
 #dialogStatus:not(:empty) {
     max-height: min(7rem, 23dvh);
